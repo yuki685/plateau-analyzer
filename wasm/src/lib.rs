@@ -46,6 +46,64 @@ pub fn flood_depths(ground_heights_m: &[f64], water_level_m: f64) -> Vec<f64> {
         .collect()
 }
 
+/// 【概要】浸水深計算用の「置き場」。地面の高さと浸水深の配列を、Wasm の線形メモリ上に保持する。
+///         JS は grounds_ptr / depths_ptr でメモリ上の位置を受け取り、Float64Array のビューで
+///         直接読み書きする（＝呼び出しごとの配列コピーが発生しない「ゼロコピー」）。
+///
+/// 【注意】grounds / depths の Vec は、生成後に長さを変えてはならない。
+///         長さが変わると Vec がメモリ上で引っ越し、JS に渡したポインタが古い場所を指してしまう。
+#[wasm_bindgen]
+pub struct FloodBuffer {
+    grounds: Vec<f64>,
+    depths: Vec<f64>,
+}
+
+#[wasm_bindgen]
+impl FloodBuffer {
+    /// 【概要】指定した地点数ぶんの置き場を確保する（中身はすべて 0.0 で初期化）。
+    /// 【引数】len - 地点数
+    /// 【戻り値】FloodBuffer（JS 側では new FloodBuffer(len) で生成する）
+    ///
+    /// ※ ここで Wasm のメモリ確保が起きるため、線形メモリが拡張される可能性がある。
+    ///   → この呼び出しの前に作った JS 側のビューは、使えなくなっているかもしれない。
+    #[wasm_bindgen(constructor)]
+    pub fn new(len: usize) -> FloodBuffer {
+        FloodBuffer {
+            grounds: vec![0.0; len],
+            depths: vec![0.0; len],
+        }
+    }
+
+    /// 【概要】地点数を返す。
+    /// 【戻り値】地点数
+    pub fn len(&self) -> usize {
+        self.grounds.len()
+    }
+
+    /// 【概要】地面の高さ配列の先頭位置（線形メモリ上のバイト位置）を返す。
+    /// 【戻り値】ポインタ（JS からは number に見える）。JS はここに地面の高さを書き込む。
+    pub fn grounds_ptr(&mut self) -> *mut f64 {
+        self.grounds.as_mut_ptr()
+    }
+
+    /// 【概要】浸水深配列の先頭位置（線形メモリ上のバイト位置）を返す。
+    /// 【戻り値】ポインタ（JS からは number に見える）。JS は compute の後にここから結果を読む。
+    pub fn depths_ptr(&self) -> *const f64 {
+        self.depths.as_ptr()
+    }
+
+    /// 【概要】置き場にある地面の高さから、全地点の浸水深を計算して depths に書き込む。
+    ///         新しいメモリ確保は行わないので、この呼び出しで線形メモリが拡張されることはない。
+    /// 【引数】water_level_m - 水面の高さ（楕円体高, m）
+    /// 【戻り値】なし（結果は depths に入る）
+    pub fn compute(&mut self, water_level_m: f64) {
+        // zip で「浸水深の書き込み先」と「地面の高さ」を1組ずつ取り出して計算する
+        for (depth, &ground) in self.depths.iter_mut().zip(self.grounds.iter()) {
+            *depth = flood_depth(ground, water_level_m);
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------
 // 単体テスト（cargo test で実行。Wasm にはコンパイルされない）
 // ----------------------------------------------------------------------------
@@ -84,5 +142,15 @@ mod tests {
     #[test]
     fn batch_returns_empty_for_empty_input() {
         assert!(flood_depths(&[], 41.5).is_empty());
+    }
+
+    /// 【概要】FloodBuffer.compute の結果が、配列版 flood_depths と一致することを確認する。
+    #[test]
+    fn buffer_compute_matches_batch() {
+        let mut buffer = FloodBuffer::new(3);
+        // テストは同じファイル内にあるので、非公開のフィールドにも直接アクセスできる
+        buffer.grounds.copy_from_slice(&[40.0, 41.0, 42.0]);
+        buffer.compute(41.5);
+        assert_eq!(buffer.depths, flood_depths(&[40.0, 41.0, 42.0], 41.5));
     }
 }

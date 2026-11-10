@@ -18,7 +18,7 @@ import './style.css';
 // - flood_depth：Rust の関数。initWasm が完了するまでは呼び出せない
 // ※ wasm/pkg/ は Git 管理外なので、新しい環境では先に wasm-pack build を実行しておく必要がある
 import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
-import { runFloodDepthBenchmark } from './benchmark.ts';
+import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -223,16 +223,19 @@ async function main(): Promise<void> {
     }
   });
 
-  // 地図（地形・建物）の表示を優先し、その後に Wasm を初期化する。
-  // Wasm の初期化に失敗しても、地図は表示されたままになる（エラーは main().catch で Console に出る）。
-  await initWasm();
+    // initWasm() は、Wasm の線形メモリ（memory）などを含むオブジェクトを返す。
+  // ゼロコピーで Float64Array のビューを作るには、この memory.buffer が必要になる。
+  const wasm = await initWasm();
   setupFloodDepthProbe(viewer);
 
-  // 開発中（npm run dev）だけベンチマークを実行する。
-  // import.meta.env.DEV は Vite が埋め込む値で、本番ビルドでは false になるため、
-  // このブロックは本番用のファイルから丸ごと取り除かれる。
+  // 開発中（npm run dev）だけ、ベンチマークと落とし穴の再現を実行する
   if (import.meta.env.DEV) {
-    runFloodDepthBenchmark(1_000_000, WATER_LEVEL_ORTHOMETRIC_M + APPROX_GEOID_HEIGHT_TOKYO_M);
+    runFloodDepthBenchmark(
+      1_000_000,
+      WATER_LEVEL_ORTHOMETRIC_M + APPROX_GEOID_HEIGHT_TOKYO_M,
+      wasm.memory,
+    );
+    demonstrateDetachedView(wasm.memory);
   }
 }
 
