@@ -21,6 +21,9 @@ export class FloodAnalyzer {
   private syncedVersion = -1;
   private invalidCount = 0;
   private uniqueCount = 0;
+  // 同じ gml_id の建物のうち、最初の1棟だけ 1 になる印（棟数を数えるときに重複を除くため）。
+  // これは JS 側の普通の配列なので、Wasm のメモリ拡張の影響は受けない。
+  private primaryFlags = new Uint8Array(0);
 
   /**
    * 【概要】解析器を生成する。
@@ -76,8 +79,17 @@ export class FloodAnalyzer {
       }
     }
 
-    // 親タイルと子タイルに同じ建物が入っている場合があるため、固有ID で重複を数えておく（調査用）
-    this.uniqueCount = new Set(this.features.map((feature) => feature.getProperty('gml_id'))).size;
+    // 同じ gml_id の建物のうち、最初に出てきた1棟だけに印（1）を付ける
+    const seenIds = new Set<unknown>();
+    this.primaryFlags = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      const id = this.features[i].getProperty('gml_id');
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        this.primaryFlags[i] = 1;
+      }
+    }
+    this.uniqueCount = seenIds.size;
 
     this.syncedVersion = registry.changeVersion;
     return true;
@@ -96,5 +108,41 @@ export class FloodAnalyzer {
     this.buffer.compute(waterLevelOrthometricM); // 境界をまたぐのは1回だけ。配列のコピーは発生しない
     // 結果のビューは「使う直前に」作る
     return new Float64Array(this.memory.buffer, this.buffer.depths_ptr(), this.features.length);
+  }
+
+    /**
+   * 【概要】i 番目の建物（feature）を返す。並び順は compute が返す浸水深の配列と同じ。
+   * 【引数】index - 建物の番号
+   * 【戻り値】建物（Cesium3DTileFeature）
+   */
+  getFeature(index: number): Cesium3DTileFeature {
+    return this.features[index];
+  }
+
+  /**
+   * 【概要】i 番目の建物が、重複を除いたときの「代表」かどうかを返す。
+   * 【引数】index - 建物の番号
+   * 【戻り値】代表なら true（棟数を数えるときは true の建物だけを数える）
+   */
+  isPrimary(index: number): boolean {
+    return this.primaryFlags[index] === 1;
+  }
+
+    /**
+   * 【概要】建物の属性に記録されている浸水深（公式の想定）を読み出し、配列にして返す。
+   *         計算は不要で読み出すだけなので、Rust(Wasm) は使わない。
+   * 【引数】propertyId - 浸水深の属性名（例：「…_L2（想定最大規模）_浸水深」）
+   * 【戻り値】各建物の浸水深（m）。並び順は getFeature と同じ。
+   *          想定区域の外の建物（値が undefined など数値でないもの）は 0（浸水なし）とする。
+   *          ※ これは JS 側の普通の配列なので、Wasm のメモリ拡張の影響は受けない
+   */
+  readAttributeDepths(propertyId: string): Float64Array {
+    const depths = new Float64Array(this.features.length);
+    for (let i = 0; i < this.features.length; i++) {
+      const value: unknown = this.features[i].getProperty(propertyId);
+      // 調査の結果、区域外の建物では値が undefined だった。数値以外はすべて「浸水なし」として扱う
+      depths[i] = typeof value === 'number' ? value : 0;
+    }
+    return depths;
   }
 }

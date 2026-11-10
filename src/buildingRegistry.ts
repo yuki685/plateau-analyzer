@@ -57,6 +57,22 @@ export class BuildingRegistry {
     return all;
   }
 
+    /**
+   * 【概要】読み込み済みの建物が持つ属性名のうち、条件に合うものを重複なく集めて返す。
+   *         同じタイルの建物は同じ属性名の一覧を持つため、各タイルの先頭の1棟だけを調べる（全棟を調べると重いため）。
+   * 【引数】predicate - 集めたい属性名なら true を返す関数
+   * 【戻り値】条件に合う属性名の配列（名前順）
+   */
+  findPropertyIds(predicate: (id: string) => boolean): string[] {
+    const ids = new Set<string>();
+    for (const features of this.featuresByTile.values()) {
+      for (const id of features[0].getPropertyIds()) {
+        if (predicate(id)) ids.add(id);
+      }
+    }
+    return [...ids].sort();
+  }
+
   /**
    * 【概要】タイルが読み込まれたとき、そのタイルに含まれる建物を一覧に追加する。
    * 【引数】tile - 読み込まれたタイル

@@ -22,6 +22,7 @@ import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
 import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts';
 import { BuildingRegistry } from './buildingRegistry.ts';
 import { FloodAnalyzer } from './floodAnalyzer.ts';
+import { FloodColorizer } from './floodColorizer.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -238,48 +239,112 @@ function setupBuildingInspector(viewer: Viewer): void {
 
     // この建物が持っている属性名の一覧。今後、ほかに使えそうな属性（建物の高さ、用途など）を探す手がかりにする
     console.log('[建物調査] 属性名の一覧:', picked.getPropertyIds());
+
+    // 公式の浸水想定に関する属性だけを取り出し、値とその型（数値か文字列か）を表に並べる。
+    // 浸水想定区域の外にある建物で値がどうなっているか（undefined・空文字・0 など）を確かめるのが目的。
+    const floodPropertyIds = picked.getPropertyIds().filter((id) => id.includes('浸水'));
+    console.table(
+      floodPropertyIds.map((id) => {
+        const value: unknown = picked.getProperty(id);
+        return { 属性名: id, 値: value, 型: typeof value };
+      }),
+    );
   }, ScreenSpaceEventType.LEFT_CLICK);
 }
 
+// 表示モードの選択肢のうち、バスタブモデルを表す値（それ以外の値は公式シナリオの属性名）
+const BATHTUB_MODE = 'bathtub';
+
+// モードごとの注意書き
+const MODE_NOTES = {
+  bathtub: '※ 水位より低い場所はすべて浸水すると仮定した単純なモデル（バスタブモデル）',
+  official: '※ 行政の浸水想定（シミュレーション）による建物ごとの浸水深。想定区域外の建物は浸水なしとして表示',
+};
+
 /**
- * 【概要】建物一覧の変化に追従して、浸水解析を自動で実行する。
- *         一覧の変化が 0.5 秒止まったら（デバウンス）、FloodBuffer を同期して浸水する棟数を数える。
+ * 【概要】表示モード・水位スライダー・建物一覧の変化に追従して、浸水深の算出と色付けを実行する。
+ *         - バスタブモード：_zmin と水位から Rust(Wasm) で浸水深を計算する
+ *         - 公式モード　　：建物の属性に記録された想定浸水深を読み出す（計算はしない）
  * 【引数】registry - 読み込み済み建物の一覧
  *         memory   - Wasm の線形メモリ
  * 【戻り値】なし
  */
 function startFloodAnalysis(registry: BuildingRegistry, memory: WebAssembly.Memory): void {
   const analyzer = new FloodAnalyzer(memory);
-  let timerId: number | undefined;
+  const colorizer = new FloodColorizer();
 
-  const runAnalysis = (): void => {
-    const syncStart = performance.now();
-    analyzer.sync(registry);
-    const computeStart = performance.now();
+  // index.html の水位パネルの要素を取得する
+  const modeSelect = document.querySelector<HTMLSelectElement>('#floodMode');
+  const officialGroup = document.querySelector<HTMLOptGroupElement>('#officialScenarios');
+  const bathtubControls = document.querySelector<HTMLElement>('#bathtubControls');
+  const slider = document.querySelector<HTMLInputElement>('#waterLevel');
+  const valueLabel = document.querySelector<HTMLElement>('#waterLevelValue');
+  const stats = document.querySelector<HTMLElement>('#floodStats');
+  const modeNote = document.querySelector<HTMLElement>('#modeNote');
+  if (!modeSelect || !officialGroup || !bathtubControls || !slider || !valueLabel || !stats || !modeNote) {
+    console.error('水位パネルの要素が見つかりません。index.html を確認してください。');
+    return;
+  }
 
-    // _zmin も水位も「標高」なので、変換せずにそのまま渡す
-    const depths = analyzer.compute(WATER_LEVEL_ORTHOMETRIC_M);
-    let floodedCount = 0;
-    for (let i = 0; i < depths.length; i++) {
-      if (depths[i] > 0) floodedCount++;
+  slider.value = String(WATER_LEVEL_ORTHOMETRIC_M);
+
+  // すでに選択肢に追加したシナリオの属性名（同じシナリオを二重に追加しないため）
+  const addedScenarioIds = new Set<string>();
+
+  /**
+   * 【概要】読み込まれた建物の属性名から「…_浸水深」を探し、まだない公式シナリオを選択肢に追加する。
+   * 【戻り値】なし
+   */
+  const addScenarioOptions = (): void => {
+    for (const id of registry.findPropertyIds((propertyId) => propertyId.endsWith('_浸水深'))) {
+      if (addedScenarioIds.has(id)) continue;
+      addedScenarioIds.add(id);
+      // 表示名は末尾の「_浸水深」を取り除いたもの。値には属性名そのものを入れておく
+      officialGroup.append(new Option(id.replace(/_浸水深$/, ''), id));
     }
-    const end = performance.now();
-
-    console.log(
-      `[浸水解析] 読み込み済み ${analyzer.buildingCount} 棟（重複なし ${analyzer.uniqueBuildingCount} 棟・` +
-        `_zmin 欠損 ${analyzer.invalidBuildingCount} 棟） | ` +
-        `水位（標高）${WATER_LEVEL_ORTHOMETRIC_M} m で浸水 ${floodedCount} 棟 | ` +
-        `同期 ${(computeStart - syncStart).toFixed(1)} ms / 計算＋集計 ${(end - computeStart).toFixed(1)} ms`,
-    );
   };
 
-  // 一覧が変わるたびにタイマーを掛け直し、変化が 0.5 秒止まったときだけ runAnalysis を実行する
+  /**
+   * 【概要】現在のモードと水位で浸水深を求め、建物に色を付けて、パネルの表示を更新する。
+   * 【戻り値】なし
+   */
+  const update = (): void => {
+    // 建物一覧が変わっていたら FloodBuffer を作り直し、色の記録をリセットして、シナリオの選択肢も更新する
+    if (analyzer.sync(registry)) {
+      colorizer.reset(analyzer.buildingCount);
+      addScenarioOptions();
+    }
+
+    const isBathtub = modeSelect.value === BATHTUB_MODE;
+    const waterLevelM = Number(slider.value);
+
+    // モードによって、浸水深の求め方だけを切り替える（色付けと集計は共通）
+    // ※ バスタブモードの depths は Wasm のメモリを直接のぞくビューなので、ここから先ですぐに使い切る
+    const depths = isBathtub
+      ? analyzer.compute(waterLevelM) // _zmin も水位も「標高」なので、変換せずにそのまま渡す
+      : analyzer.readAttributeDepths(modeSelect.value);
+    const { floodedCount } = colorizer.apply(analyzer, depths);
+
+    // パネルの表示を、モードに合わせて切り替える
+    bathtubControls.hidden = !isBathtub;
+    valueLabel.textContent = waterLevelM.toFixed(1);
+    modeNote.textContent = isBathtub ? MODE_NOTES.bathtub : MODE_NOTES.official;
+    stats.textContent =
+      `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
+      `${analyzer.uniqueBuildingCount.toLocaleString()} 棟`;
+  };
+
+  slider.addEventListener('input', update);
+  modeSelect.addEventListener('change', update);
+
+  // 建物一覧が変わったときは、変化が 0.5 秒止まってから更新する（デバウンス）
+  let timerId: number | undefined;
   registry.addChangeListener(() => {
     window.clearTimeout(timerId);
-    timerId = window.setTimeout(runAnalysis, 500);
+    timerId = window.setTimeout(update, 500);
   });
 
-  runAnalysis(); // 監視を始めた時点で読み込み済みの建物について、1回実行しておく
+  update(); // 初回の表示
 }
 
 /**
