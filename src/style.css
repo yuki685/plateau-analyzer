@@ -48,10 +48,8 @@ body,
   box-sizing: border-box;
   color: var(--text);
   font: 13px/1.6 var(--font);
-  background: linear-gradient(160deg, var(--glass-highlight), transparent 40%), var(--glass-bg);
-  /* backdrop-filter：パネルの後ろに見える地図をぼかす（すりガラスの効果） */
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  /* 透過なし（建物情報カードと同じ色。明るい地図の上でも文字が沈まないようにする） */
+  background: #121826;
   border: 1px solid var(--glass-border);
   border-radius: var(--radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
@@ -387,7 +385,9 @@ body,
   line-height: 1.2;
 }
 
-.flood-stats .stat-total {
+.flood-stats .stat-note {
+  display: block;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
@@ -962,7 +962,7 @@ body,
   .flood-panel[data-collapsed] .ratio-bar,
   .flood-panel[data-collapsed] .flood-legend,
   .flood-panel[data-collapsed] .mode-note,
-  .flood-panel[data-collapsed] .stat-total {
+  .flood-panel[data-collapsed] .stat-note {
     display: none;
   }
 
