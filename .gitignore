@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Rust のビルド中間生成物（Windows 側で誤ってビルドしたときの保険）
+wasm/target/
+# wasm-pack の出力（ソースから毎回再生成できるので管理しない）
+wasm/pkg/
