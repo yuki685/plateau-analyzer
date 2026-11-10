@@ -11,6 +11,11 @@
     <div id="cesiumContainer"></div>
     <!-- 水位パネル：Cesium の画面の上に重ねて表示する（デザインは後で v0 を使って整える） -->
     <div id="floodPanel" class="flood-panel">
+      <label for="areaSelect">地域</label>
+      <!-- 全国の地域の一覧は、データカタログ API から取得して自動で作る -->
+      <select id="areaSelect">
+        <option>地域の一覧を読み込み中…</option>
+      </select>
       <label for="floodMode">表示モード</label>
       <select id="floodMode">
         <option value="bathtub">バスタブモデル（水位を自由に設定）</option>
