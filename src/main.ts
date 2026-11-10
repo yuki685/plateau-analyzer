@@ -1,60 +1,82 @@
-import './style.css'
-import heroImg from './assets/hero.png'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import { setupCounter } from './counter.ts'
+import {
+  Viewer,
+  ImageryLayer,
+  UrlTemplateImageryProvider,
+  Credit,
+  Cartesian3,
+} from 'cesium';
+import 'cesium/Build/Cesium/Widgets/widgets.css'; // Cesium の UI（ボタン・出典表示など）の見た目
+import './style.css';
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+// TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
+// これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
+declare global {
+  interface Window {
+    CESIUM_BASE_URL: string;
+  }
+}
 
-<div class="ticks"></div>
+/**
+ * 【概要】Cesium が実行時に fetch する静的ファイル（Workers / Assets など）の置き場所を設定する。
+ *         Viewer を生成するより「前」に呼ぶ必要がある。
+ * 【引数】なし
+ * 【戻り値】なし
+ */
+function configureCesiumBaseUrl(): void {
+  // vite.config.ts の dest（cesiumStatic）と一致させる。
+  // 先頭の "/" はサイトのルートからの住所、末尾の "/" は後ろに "Workers/..." をつなげるため。
+  window.CESIUM_BASE_URL = '/cesiumStatic/';
+}
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+/**
+ * 【概要】地理院タイルを背景にした Cesium Viewer を生成する。
+ *         Cesium ion（アクセストークンが必要）に依存する機能はすべて無効化する。
+ * 【引数】containerId - 描画先の div 要素の id
+ * 【戻り値】生成した Viewer インスタンス
+ */
+function createViewer(containerId: string): Viewer {
+  // 地理院タイル（標準地図）の画像プロバイダ。
+  // {z}/{x}/{y} はズームレベルとタイル座標。Cesium が表示範囲に応じて自動で置き換えて取得する。
+  const gsiProvider = new UrlTemplateImageryProvider({
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',
+    maximumLevel: 18,
+    // 出典表示は地理院タイルの利用規約上の必須事項。第2引数 true で画面上に表示する。
+    credit: new Credit(
+      '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル</a>',
+      true,
+    ),
+  });
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+  return new Viewer(containerId, {
+    // Provider（タイルの取得係）を Layer（地球への貼り付け係）で包んで、背景地図にする
+    baseLayer: new ImageryLayer(gsiProvider),
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+    // --- Cesium ion に依存する UI を無効化（トークンなしで動かすため） ---
+    baseLayerPicker: false, // 背景地図の切替（ion の衛星画像などを使う）
+    geocoder: false,        // 地名検索（ion の検索サービスを使う）
+
+    // --- 今回使わない UI を無効化（画面をすっきりさせ、スマホでの誤操作を防ぐ） ---
+    timeline: false,             // 画面下の時間軸
+    animation: false,            // 左下の時計
+    sceneModePicker: false,      // 3D / 2D 切替
+    navigationHelpButton: false, // 操作方法のヘルプ
+  });
+}
+
+/**
+ * 【概要】カメラを東京駅上空へ移動する（動作確認用の初期視点）。
+ * 【引数】viewer - 対象の Viewer
+ * 【戻り値】なし
+ */
+function setInitialView(viewer: Viewer): void {
+  // fromDegrees(経度, 緯度, 高さ[m]) で、地球中心を原点とする3次元座標（Cartesian3）に変換する。
+  // Cesium の内部座標はすべてこの「地球中心直交座標」。緯度経度のままでは扱えない。
+  viewer.camera.setView({
+    destination: Cartesian3.fromDegrees(139.767, 35.681, 20000),
+  });
+}
+
+// --- エントリーポイント ---
+configureCesiumBaseUrl();
+const viewer = createViewer('cesiumContainer');
+setInitialView(viewer);
