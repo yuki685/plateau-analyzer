@@ -26,6 +26,8 @@ import { BuildingRegistry } from './buildingRegistry.ts';
 import { FloodAnalyzer } from './floodAnalyzer.ts';
 import { FloodColorizer } from './floodColorizer.ts';
 import { fetchBuildingAreas, type BuildingArea } from './plateauCatalog.ts';
+import { AutoAreaLoader } from './autoAreaLoader.ts';
+import { searchAreas } from './areaSearch.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -35,11 +37,6 @@ declare global {
   }
 }
 
-// PLATEAU 建築物モデル（千代田区・LOD1）の 3D Tiles 目次ファイルの URL。
-// データカタログ API（https://api.plateauview.mlit.go.jp/datacatalog/plateau-datasets）の
-// 「13101_bldg_lod1」の url を貼り付ける。年度更新で変わることがあるので、表示されなくなったらカタログを再確認する。
-// 最初に表示する地域（データカタログ上の ID）。URL はカタログから取得するので、ここには書かない
-const DEFAULT_AREA_ID = '13101_bldg_lod1'; // 東京都 千代田区
 
 // PLATEAU-Terrain（日本全国の地形。quantized-mesh 形式・楕円体高・Cesium ion のトークン不要）。
 // 公式ドキュメント: https://docs.plateauview.mlit.go.jp/datasets/terrain/
@@ -121,66 +118,70 @@ async function applyPlateauTerrain(viewer: Viewer): Promise<void> {
 }
 
 /**
- * 【概要】地域の選択欄を作り、選ばれた地域の建物（3D Tiles）を読み込む。
- *         別の地域を選ぶと、前の地域のタイルセットを片付けてから、新しい地域を読み込んでカメラを移動する。
+ * 【概要】建物（3D Tiles）の読み込み方法を切り替えられるようにする。
+ *         - 自動（チェックボックスがオン）：カメラの位置に合わせて、周辺の地域を自動で読み込む（AutoAreaLoader）
+ *         - 地域の検索：あいまい検索で選んだ地域だけを読み込み、カメラを移動する（自動はオフになる）
+ *         切り替えるときは、もう一方の方法で読み込んだタイルセットを片付ける。
  * 【引数】viewer   - 対象の Viewer
  *         registry - 読み込み済み建物の一覧（タイルセットの追加・削除をここに知らせる）
- *         areas    - 選択肢にする地域の一覧
+ *         areas    - 検索の対象にする地域の一覧
  * 【戻り値】なし
  */
 function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: BuildingArea[]): void {
-  const areaSelect = document.querySelector<HTMLSelectElement>('#areaSelect');
-  if (!areaSelect) {
+  const autoToggle = document.querySelector<HTMLInputElement>('#autoAreaToggle');
+  const searchInput = document.querySelector<HTMLInputElement>('#areaSearch');
+  const suggestionList = document.querySelector<HTMLUListElement>('#areaSuggestions');
+  const areaStatus = document.querySelector<HTMLElement>('#areaStatus');
+  if (!autoToggle || !searchInput || !suggestionList || !areaStatus) {
     console.error('地域の選択欄が見つかりません。index.html を確認してください。');
     return;
   }
 
-  // 都道府県ごとに optgroup（選択肢のグループ）を作り、その中に地域を並べる
-  areaSelect.replaceChildren(); // 「読み込み中…」の仮の選択肢を消す
-  const groups = new Map<string, HTMLOptGroupElement>();
-  for (const area of areas) {
-    let group = groups.get(area.prefecture);
-    if (!group) {
-      group = document.createElement('optgroup');
-      group.label = area.prefecture;
-      groups.set(area.prefecture, group);
-      areaSelect.append(group);
-    }
-    group.append(new Option(area.label, area.id));
-  }
+  const autoLoader = new AutoAreaLoader(viewer, registry, areas, (message) => {
+    areaStatus.textContent = message;
+  });
 
-  let currentTileset: Cesium3DTileset | null = null;
+  // 手動で選んだ地域のタイルセット（自動のときは null）
+  let manualTileset: Cesium3DTileset | null = null;
 
   /**
-   * 【概要】指定した地域の建物を読み込み、前の地域のタイルセットと入れ替える。
-   * 【引数】areaId - 地域の ID
-   *         flyTo  - 読み込み後にカメラをその地域へ移動するかどうか
+   * 【概要】手動で選んだ地域のタイルセットを片付ける。
+   * 【戻り値】なし
+   */
+  const unloadManual = (): void => {
+    if (!manualTileset) return;
+    // 先に一覧から外し、その後でシーンから取り除く（取り除くと破棄されるため）
+    registry.removeTileset(manualTileset);
+    viewer.scene.primitives.remove(manualTileset);
+    manualTileset = null;
+  };
+
+  /**
+   * 【概要】指定した地域の建物を読み込み、手動で選んでいた前の地域と入れ替える。
+   * 【引数】area  - 読み込む地域
+   *         flyTo - 読み込み後にカメラをその地域へ移動するかどうか
    * 【戻り値】Promise<void>
    */
-  const loadArea = async (areaId: string, flyTo: boolean): Promise<void> => {
-    const area = areas.find((candidate) => candidate.id === areaId);
-    if (!area) return;
-
-    // 読み込み中に別の地域が選ばれて、処理が入り乱れないように、読み込みが終わるまで選択欄を無効にする
-    areaSelect.disabled = true;
+  const loadManual = async (area: BuildingArea, flyTo: boolean): Promise<void> => {
+    searchInput.disabled = true; // 読み込みが終わるまで、別の地域を選べないようにする
+    areaStatus.textContent = `読み込み中：${area.label}`;
     try {
       const tileset = await Cesium3DTileset.fromUrl(area.url);
 
-      // 【片付けの順番が大事】先に一覧から外し（監視をやめ）、その後でシーンから取り除く。
-      // primitives.remove はタイルセットを破棄するため、逆の順番だと解放済みの建物が一覧に残ってしまう。
-      if (currentTileset) {
-        registry.removeTileset(currentTileset);
-        viewer.scene.primitives.remove(currentTileset);
+      // 読み込みを待っている間に「自動」に戻された場合は、シーンに追加せずに破棄する
+      if (autoToggle.checked) {
+        tileset.destroy();
+        return;
       }
 
-      // ★ 監視は primitives.add より「前」に始める（最初のタイルの tileLoad を取り逃さないため）
-      registry.addTileset(tileset);
+      unloadManual();
+      registry.addTileset(tileset); // ★ primitives.add より「前」に監視を始める
       viewer.scene.primitives.add(tileset);
-      currentTileset = tileset;
+      manualTileset = tileset;
+      areaStatus.textContent = `読み込み済み：${area.label}（${area.prefecture}）`;
 
       if (flyTo) {
-        // 地域全体が収まる距離（包む球の半径の2倍）だと、広い地域ではカメラが遠すぎて建物が点にしか見えない。
-        // そこで、建物が立体に見える距離（4km）を上限にする。広い地域では全体は収まらないが、中心部の建物が見える。
+        // 広い地域ではカメラが遠すぎて建物が点になるため、建物が立体に見える距離（4km）を上限にする
         const MAX_FLY_RANGE_M = 4000;
         const range = Math.min(tileset.boundingSphere.radius * 2, MAX_FLY_RANGE_M);
         await viewer.flyTo(tileset, {
@@ -189,19 +190,126 @@ function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: Bu
       }
     } catch (error) {
       console.error(`${area.label} の建物の読み込みに失敗しました:`, error);
+      areaStatus.textContent = `読み込みに失敗しました：${area.label}`;
     } finally {
-      areaSelect.disabled = false;
+      searchInput.disabled = false;
     }
   };
 
-  areaSelect.addEventListener('change', () => {
-    // void：Promise の完了を待たないことを明示する（エラーは loadArea の中で処理している）
-    void loadArea(areaSelect.value, true);
+  // ---- 検索候補の一覧 ----
+  let candidates: BuildingArea[] = [];
+  let activeIndex = -1; // キーボードで選んでいる候補の番号（-1 は未選択）
+
+  /**
+   * 【概要】検索候補の一覧を描き直す。候補が0件なら一覧を閉じる。
+   * 【戻り値】なし
+   */
+  const renderSuggestions = (): void => {
+    suggestionList.replaceChildren(
+      ...candidates.map((area, index) => {
+        const item = document.createElement('li');
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(index === activeIndex));
+        const prefecture = document.createElement('small');
+        prefecture.textContent = area.prefecture;
+        item.append(area.label, prefecture);
+        // click ではなく mousedown で選ぶ。click だと、先に検索欄の blur（フォーカスが外れる）が起きて、
+        // 候補の一覧が閉じてしまい、クリックが届かないため
+        item.addEventListener('mousedown', (event) => {
+          event.preventDefault();
+          selectArea(area);
+        });
+        return item;
+      }),
+    );
+    const isOpen = candidates.length > 0;
+    suggestionList.hidden = !isOpen;
+    searchInput.setAttribute('aria-expanded', String(isOpen));
+  };
+
+  /**
+   * 【概要】検索候補の一覧を閉じる。
+   * 【戻り値】なし
+   */
+  const closeSuggestions = (): void => {
+    candidates = [];
+    activeIndex = -1;
+    renderSuggestions();
+  };
+
+  /**
+   * 【概要】検索候補から地域が選ばれたとき、自動読み込みを止めて、その地域を読み込む。
+   * 【引数】area - 選ばれた地域
+   * 【戻り値】なし
+   */
+  const selectArea = (area: BuildingArea): void => {
+    searchInput.value = `${area.label}（${area.prefecture}）`;
+    closeSuggestions();
+    autoToggle.checked = false;
+    autoLoader.disable(); // 自動で読み込んだ地域をすべて片付けてから、手動で読み込む
+    void loadManual(area, true);
+  };
+
+  searchInput.addEventListener('input', () => {
+    candidates = searchAreas(areas, searchInput.value);
+    activeIndex = candidates.length > 0 ? 0 : -1;
+    renderSuggestions();
   });
 
-  // 最初の地域を読み込む。カメラは setInitialView の視点のまま動かさない
-  areaSelect.value = DEFAULT_AREA_ID;
-  void loadArea(DEFAULT_AREA_ID, false);
+  // キーボード操作：↑↓で候補を移動、Enter で決定、Esc で閉じる
+  searchInput.addEventListener('keydown', (event) => {
+    if (candidates.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      activeIndex = (activeIndex + 1) % candidates.length;
+      renderSuggestions();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      activeIndex = (activeIndex - 1 + candidates.length) % candidates.length;
+      renderSuggestions();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (activeIndex >= 0) selectArea(candidates[activeIndex]);
+    } else if (event.key === 'Escape') {
+      closeSuggestions();
+    }
+  });
+
+  searchInput.addEventListener('blur', closeSuggestions);
+
+  // ---- 自動読み込みのオン・オフ ----
+  autoToggle.addEventListener('change', () => {
+    if (autoToggle.checked) {
+      unloadManual(); // 手動で読み込んだ地域を片付けてから、自動に切り替える
+      searchInput.value = '';
+      autoLoader.enable();
+    } else {
+      autoLoader.disable();
+      areaStatus.textContent = '地域を検索して選んでください';
+    }
+  });
+
+  // 検索欄を使えるようにして、最初は「自動」で始める（setInitialView の視点＝東京駅周辺が読み込まれる）
+  searchInput.disabled = false;
+  searchInput.placeholder = '地域を検索（例：千代田、大阪 中央）';
+  autoToggle.checked = true;
+  autoLoader.enable();
+}
+
+/**
+ * 【概要】建物タイルの読み込みの進み具合を、パネルに表示する（読み込み中だけ表示し、終わったら隠す）。
+ *         データの重い地域では読み込みに時間がかかるため、「止まっているのではなく読み込み中」だと伝える。
+ * 【引数】registry - 読み込み済み建物の一覧（進み具合をここから受け取る）
+ * 【戻り値】なし
+ */
+function setupLoadProgress(registry: BuildingRegistry): void {
+  const progress = document.querySelector<HTMLElement>('#loadProgress');
+  if (!progress) return;
+
+  registry.addProgressListener((pendingTiles) => {
+    progress.hidden = pendingTiles === 0;
+    progress.textContent = `建物のタイルを読み込み中…（残り ${pendingTiles} 枚）`;
+  });
 }
 
 /**
@@ -474,7 +582,7 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
       const { floodedCount } = colorizer.apply(analyzer, depths);
       statsText =
         `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
-        `${analyzer.uniqueBuildingCount.toLocaleString()} 棟`;
+        `${analyzer.uniqueBuildingCount.toLocaleString()} 棟（読み込み済みの建物のうち）`;
       // 地域によっては属性 _zmin が欠けている可能性があるので、欠損があれば件数を表示する
       if (analyzer.invalidBuildingCount > 0) {
         statsText += `（_zmin 欠損 ${analyzer.invalidBuildingCount.toLocaleString()} 棟）`;
@@ -525,6 +633,7 @@ async function main(): Promise<void> {
 
   // 建物の一覧は、地域を切り替えても同じものを使い続ける（タイルセットの追加・削除だけを知らせる）
   const registry = new BuildingRegistry();
+  setupLoadProgress(registry);
 
   // 地形とデータカタログは互いに依存しないので、並行して読み込む
   const [terrainResult, catalogResult] = await Promise.allSettled([

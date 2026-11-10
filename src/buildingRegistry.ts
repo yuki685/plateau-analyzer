@@ -17,6 +17,9 @@ export class BuildingRegistry {
   // 一覧が変わるたびに増える番号。利用側は「前回から変わったか」をこの番号で判定する
   private version = 0;
   private readonly listeners: Array<() => void> = [];
+  // タイルセット → 読み込み待ち・処理中のタイル数（loadProgress イベントで更新する）
+  private readonly pendingByTileset = new Map<Cesium3DTileset, number>();
+  private readonly progressListeners: Array<(pendingTiles: number) => void> = [];
 
   /**
    * 【概要】一覧の版番号を返す。一覧が変わるたびに1ずつ増える。
@@ -47,6 +50,10 @@ export class BuildingRegistry {
     const unsubscribers = [
       tileset.tileLoad.addEventListener((tile: Cesium3DTile) => this.handleTileLoad(tile)),
       tileset.tileUnload.addEventListener((tile: Cesium3DTile) => this.handleTileUnload(tile)),
+      // loadProgress は「読み込み待ちのリクエスト数」と「受信後に処理中のタイル数」を知らせてくれる
+      tileset.loadProgress.addEventListener((numberOfPendingRequests: number, numberOfTilesProcessing: number) =>
+        this.handleLoadProgress(tileset, numberOfPendingRequests + numberOfTilesProcessing),
+      ),
     ];
     this.subscriptions.set(tileset, unsubscribers);
   }
@@ -65,6 +72,9 @@ export class BuildingRegistry {
       unsubscribe();
     }
     this.subscriptions.delete(tileset);
+    if (this.pendingByTileset.delete(tileset)) {
+      this.notifyProgress();
+    }
 
     // Map をループしながら削除すると読み飛ばしが起きうるため、先にキーを配列にコピーしてから調べる
     let removed = false;
@@ -77,6 +87,15 @@ export class BuildingRegistry {
     if (removed) {
       this.notifyChanged();
     }
+  }
+
+  /**
+   * 【概要】建物タイルの読み込みの進み具合が変わったときに呼ばれる関数を登録する。
+   * 【引数】listener - 残りのタイル数（全タイルセットの合計）を受け取る関数。0 なら読み込み完了
+   * 【戻り値】なし
+   */
+  addProgressListener(listener: (pendingTiles: number) => void): void {
+    this.progressListeners.push(listener);
   }
 
   /**
@@ -145,6 +164,31 @@ export class BuildingRegistry {
   private handleTileUnload(tile: Cesium3DTile): void {
     if (this.featuresByTile.delete(tile)) {
       this.notifyChanged();
+    }
+  }
+
+  /**
+   * 【概要】タイルセットの読み込みの進み具合を記録し、全タイルセットの合計をリスナーに知らせる。
+   * 【引数】tileset      - 進み具合が変わったタイルセット
+   *         pendingTiles - そのタイルセットの残りのタイル数
+   * 【戻り値】なし
+   */
+  private handleLoadProgress(tileset: Cesium3DTileset, pendingTiles: number): void {
+    this.pendingByTileset.set(tileset, pendingTiles);
+    this.notifyProgress();
+  }
+
+  /**
+   * 【概要】全タイルセットの残りのタイル数を合計して、進み具合のリスナーに知らせる。
+   * 【戻り値】なし
+   */
+  private notifyProgress(): void {
+    let total = 0;
+    for (const pending of this.pendingByTileset.values()) {
+      total += pending;
+    }
+    for (const listener of this.progressListeners) {
+      listener(total);
     }
   }
 
