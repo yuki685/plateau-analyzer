@@ -6,6 +6,7 @@ import {
   Cartesian3,
   Cartographic,             // 追加：地球中心座標 ⇔ 緯度・経度・高さ の変換
   Cesium3DTileset,
+  Cesium3DTileStyle,        // 追加：3D Tiles の見た目を「式」で指定する仕組み
   Cesium3DTileFeature,      // 追加：3D Tiles の中の「建物1棟」を表すオブジェクト
   CesiumTerrainProvider, // 追加：quantized-mesh 形式の地形を読む係
   ScreenSpaceEventHandler,  // 追加：画面上のクリックなどの操作を受け取る係
@@ -252,28 +253,61 @@ function setupBuildingInspector(viewer: Viewer): void {
   }, ScreenSpaceEventType.LEFT_CLICK);
 }
 
-// 表示モードの選択肢のうち、バスタブモデルを表す値（それ以外の値は公式シナリオの属性名）
-const BATHTUB_MODE = 'bathtub';
+// 表示モードの選択肢の値。これ以外の値は、公式シナリオの属性名
+const BATHTUB_MODE = 'bathtub'; // バスタブモデル（Rust で計算）
+const BATHTUB_STYLE_MODE = 'bathtub-style'; // バスタブモデル（Cesium のスタイル式で色付け・比較用）
 
 // モードごとの注意書き
 const MODE_NOTES = {
   bathtub: '※ 水位より低い場所はすべて浸水すると仮定した単純なモデル（バスタブモデル）',
+  bathtubStyle: '※ 色付けを Cesium のスタイル式で行う比較用モード（計算内容はバスタブモデルと同じ）',
   official: '※ 行政の浸水想定（シミュレーション）による建物ごとの浸水深。想定区域外の建物は浸水なしとして表示',
 };
 
 /**
+ * 【概要】バスタブモデルの色付けを、Cesium のスタイル式で表現する。
+ *         区分の境界（0.5m・3m）と色は、floodColorizer.ts の classifyDepth・LEVEL_COLORS と同じにする。
+ * 【引数】waterLevelM - 水位（標高, m）
+ * 【戻り値】タイルセットに設定するスタイル
+ */
+function createBathtubStyle(waterLevelM: number): Cesium3DTileStyle {
+  // スタイル式の中では、${属性名} で建物の属性を参照できる。
+  // JS のテンプレート文字列の中に書くので、Cesium 用の ${ は \${ とエスケープする。
+  const waterLevel = waterLevelM.toFixed(2);
+  return new Cesium3DTileStyle({
+    // defines：式の中で使う「変数」を定義する。ここでは浸水深（水位 − 底面の高さ）を depth として定義する
+    defines: {
+      depth: `${waterLevel} - \${_zmin}`,
+    },
+    // color：上から順に条件を調べ、最初に当てはまった色を使う。
+    // _zmin が欠けている建物は depth が NaN になり、どの比較も false になるので、最後の白になる
+    color: {
+      conditions: [
+        ['${depth} >= 3.0', "color('#08306b')"],
+        ['${depth} >= 0.5', "color('#4292c6')"],
+        ['${depth} > 0.0', "color('#9ecae1')"],
+        ['true', "color('white')"],
+      ],
+    },
+  });
+}
+
+/**
  * 【概要】表示モード・水位スライダー・建物一覧の変化に追従して、浸水深の算出と色付けを実行する。
- *         - バスタブモード：_zmin と水位から Rust(Wasm) で浸水深を計算する
- *         - 公式モード　　：建物の属性に記録された想定浸水深を読み出す（計算はしない）
- * 【引数】registry - 読み込み済み建物の一覧
+ *         あわせて、Rust 方式とスタイル式方式の処理時間を計測して Console（Verbose）に出す。
+ *         - バスタブ（Rust）　 ：_zmin と水位から Rust(Wasm) で浸水深を計算し、差分だけ色を設定する
+ *         - バスタブ（スタイル式）：水位を埋め込んだスタイル式を設定し、色付けを Cesium に任せる
+ *         - 公式　　　　　　　　：建物の属性に記録された想定浸水深を読み出す（計算はしない）
+ * 【引数】viewer   - 計測のためにフレームのイベントを監視する Viewer
+ *         registry - 読み込み済み建物の一覧
  *         memory   - Wasm の線形メモリ
  * 【戻り値】なし
  */
-function startFloodAnalysis(registry: BuildingRegistry, memory: WebAssembly.Memory): void {
+function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: WebAssembly.Memory): void {
   const analyzer = new FloodAnalyzer(memory);
   const colorizer = new FloodColorizer();
+  const tileset = registry.tileset;
 
-  // index.html の水位パネルの要素を取得する
   const modeSelect = document.querySelector<HTMLSelectElement>('#floodMode');
   const officialGroup = document.querySelector<HTMLOptGroupElement>('#officialScenarios');
   const bathtubControls = document.querySelector<HTMLElement>('#bathtubControls');
@@ -288,7 +322,6 @@ function startFloodAnalysis(registry: BuildingRegistry, memory: WebAssembly.Memo
 
   slider.value = String(WATER_LEVEL_ORTHOMETRIC_M);
 
-  // すでに選択肢に追加したシナリオの属性名（同じシナリオを二重に追加しないため）
   const addedScenarioIds = new Set<string>();
 
   /**
@@ -299,52 +332,100 @@ function startFloodAnalysis(registry: BuildingRegistry, memory: WebAssembly.Memo
     for (const id of registry.findPropertyIds((propertyId) => propertyId.endsWith('_浸水深'))) {
       if (addedScenarioIds.has(id)) continue;
       addedScenarioIds.add(id);
-      // 表示名は末尾の「_浸水深」を取り除いたもの。値には属性名そのものを入れておく
       officialGroup.append(new Option(id.replace(/_浸水深$/, ''), id));
     }
   };
 
+  // ---- 計測用の状態：「入力処理の時間」と「直後の1フレームの処理時間」を合わせて測る ----
+  let pendingMeasure = false; // 次のフレームを計測するかどうか
+  let measuredMode = ''; // 計測中のモード
+  let inputMs = 0; // 入力処理（update 関数）にかかった時間
+  let frameStart = 0;
+
+  // フレームの更新が始まるとき（タイルの選択やスタイルの適用は、この後に行われる）
+  viewer.scene.preUpdate.addEventListener(() => {
+    if (pendingMeasure) frameStart = performance.now();
+  });
+
+  // フレームの描画が終わったとき
+  viewer.scene.postRender.addEventListener(() => {
+    if (!pendingMeasure || frameStart === 0) return;
+    const frameMs = performance.now() - frameStart;
+    pendingMeasure = false;
+    frameStart = 0;
+    console.debug(
+      `[性能比較] ${measuredMode} | 入力処理 ${inputMs.toFixed(2)} ms + 次フレーム ${frameMs.toFixed(2)} ms` +
+        ` = 合計 ${(inputMs + frameMs).toFixed(2)} ms`,
+    );
+  });
+
+  let previousMode = '';
+
   /**
-   * 【概要】現在のモードと水位で浸水深を求め、建物に色を付けて、パネルの表示を更新する。
+   * 【概要】現在のモードと水位で色付けを行い、パネルの表示を更新する。処理時間の計測も予約する。
    * 【戻り値】なし
    */
   const update = (): void => {
-    // 建物一覧が変わっていたら FloodBuffer を作り直し、色の記録をリセットして、シナリオの選択肢も更新する
+    const start = performance.now();
+    const mode = modeSelect.value;
+    const waterLevelM = Number(slider.value);
+
     if (analyzer.sync(registry)) {
       colorizer.reset(analyzer.buildingCount);
       addScenarioOptions();
     }
 
-    const isBathtub = modeSelect.value === BATHTUB_MODE;
-    const waterLevelM = Number(slider.value);
+    // スタイル式モードから別のモードに切り替えたときは、スタイルを外す。
+    // スタイルを外すと Cesium が全建物の色を元（白）に戻すので、色の記録もリセットして全棟を塗り直させる。
+    if (mode !== previousMode) {
+      if (previousMode === BATHTUB_STYLE_MODE) {
+        tileset.style = undefined;
+        colorizer.reset(analyzer.buildingCount);
+      }
+      previousMode = mode;
+    }
 
-    // モードによって、浸水深の求め方だけを切り替える（色付けと集計は共通）
-    // ※ バスタブモードの depths は Wasm のメモリを直接のぞくビューなので、ここから先ですぐに使い切る
-    const depths = isBathtub
-      ? analyzer.compute(waterLevelM) // _zmin も水位も「標高」なので、変換せずにそのまま渡す
-      : analyzer.readAttributeDepths(modeSelect.value);
-    const { floodedCount } = colorizer.apply(analyzer, depths);
+    let statsText: string;
+    if (mode === BATHTUB_STYLE_MODE) {
+      // スタイル式方式：式を設定するだけ。実際の色付けは、次のフレームで Cesium が行う
+      tileset.style = createBathtubStyle(waterLevelM);
+      statsText = '浸水棟数：スタイル式モードでは数えられません（色付けだけを Cesium に任せるため）';
+    } else {
+      // Rust 方式・公式モード：浸水深の配列を作り、区分が変わった建物だけ色を設定する
+      // ※ バスタブ（Rust）の depths は Wasm のメモリを直接のぞくビューなので、ここですぐに使い切る
+      const depths =
+        mode === BATHTUB_MODE ? analyzer.compute(waterLevelM) : analyzer.readAttributeDepths(mode);
+      const { floodedCount } = colorizer.apply(analyzer, depths);
+      statsText =
+        `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
+        `${analyzer.uniqueBuildingCount.toLocaleString()} 棟`;
+    }
 
-    // パネルの表示を、モードに合わせて切り替える
+    const isBathtub = mode === BATHTUB_MODE || mode === BATHTUB_STYLE_MODE;
     bathtubControls.hidden = !isBathtub;
     valueLabel.textContent = waterLevelM.toFixed(1);
-    modeNote.textContent = isBathtub ? MODE_NOTES.bathtub : MODE_NOTES.official;
-    stats.textContent =
-      `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
-      `${analyzer.uniqueBuildingCount.toLocaleString()} 棟`;
+    stats.textContent = statsText;
+    modeNote.textContent =
+      mode === BATHTUB_MODE ? MODE_NOTES.bathtub
+      : mode === BATHTUB_STYLE_MODE ? MODE_NOTES.bathtubStyle
+      : MODE_NOTES.official;
+
+    // 計測を予約する（入力処理の時間を記録し、次のフレームの処理時間と合わせて表示する）
+    inputMs = performance.now() - start;
+    measuredMode = mode === BATHTUB_MODE ? 'Rust方式' : mode === BATHTUB_STYLE_MODE ? 'スタイル式' : '公式';
+    pendingMeasure = true;
   };
 
   slider.addEventListener('input', update);
   modeSelect.addEventListener('change', update);
 
-  // 建物一覧が変わったときは、変化が 0.5 秒止まってから更新する（デバウンス）
   let timerId: number | undefined;
   registry.addChangeListener(() => {
     window.clearTimeout(timerId);
     timerId = window.setTimeout(update, 500);
   });
 
-  update(); // 初回の表示
+  update();
 }
 
 /**
@@ -383,7 +464,7 @@ async function main(): Promise<void> {
 
   // 建物の読み込みに成功したときだけ、浸水解析を開始する
   if (buildingsResult.status === 'fulfilled') {
-    startFloodAnalysis(buildingsResult.value, wasm.memory);
+      startFloodAnalysis(viewer, buildingsResult.value, wasm.memory);
   }
 
   // ベンチマークは毎回動くと重いので、URL に ?bench を付けたときだけ実行する
