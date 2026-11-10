@@ -29,7 +29,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # ---- Rust → Wasm（wasm/pkg は Git で管理していないので、ここで毎回作る） ----
       - name: Rust ツールチェーンを用意する
@@ -56,7 +56,7 @@ jobs:
         run: wasm-pack build --target web --release
 
       # ---- フロントエンド ----
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -67,7 +67,7 @@ jobs:
 
       # ---- 公開 ----
       - name: AWS のロールを借りる（OIDC）
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
