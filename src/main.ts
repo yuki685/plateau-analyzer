@@ -4,6 +4,8 @@ import {
   UrlTemplateImageryProvider,
   Credit,
   Cartesian3,
+  Cesium3DTileset,
+  Math as CesiumMath, // JS 標準の Math と名前がぶつかるので別名で読み込む
 } from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css'; // Cesium の UI（ボタン・出典表示など）の見た目
 import './style.css';
@@ -15,6 +17,12 @@ declare global {
     CESIUM_BASE_URL: string;
   }
 }
+
+// PLATEAU 建築物モデル（千代田区・LOD1）の 3D Tiles 目次ファイルの URL。
+// データカタログ API（https://api.plateauview.mlit.go.jp/datacatalog/plateau-datasets）の
+// 「13101_bldg_lod1」の url を貼り付ける。年度更新で変わることがあるので、表示されなくなったらカタログを再確認する。
+const PLATEAU_BLDG_URL =
+  'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13101-bldg-lod1-texture-latest/tileset.json';
 
 /**
  * 【概要】Cesium が実行時に fetch する静的ファイル（Workers / Assets など）の置き場所を設定する。
@@ -64,19 +72,58 @@ function createViewer(containerId: string): Viewer {
 }
 
 /**
- * 【概要】カメラを東京駅上空へ移動する（動作確認用の初期視点）。
+ * 【概要】PLATEAU の建築物 3D Tiles を読み込み、シーンに追加する。
+ * 【引数】viewer - 追加先の Viewer
+ *         url    - 3D Tiles の目次ファイル（tileset.json）の URL
+ * 【戻り値】読み込んだ Cesium3DTileset（Promise）
+ */
+async function addPlateauBuildings(viewer: Viewer, url: string): Promise<Cesium3DTileset> {
+  // fromUrl は tileset.json（目次）だけを取得して解析する非同期関数。
+  // 建物の形状データ本体は、この時点ではまだ1つもダウンロードされていない。
+  const tileset = await Cesium3DTileset.fromUrl(url);
+
+  // scene.primitives は「毎フレーム描画されるもの」の一覧。ここに追加すると描画対象になり、
+  // 以降はカメラの位置に応じて、Cesium が必要なタイルだけを自動で fetch・破棄する。
+  viewer.scene.primitives.add(tileset);
+
+  // PLATEAU（国土交通省）のデータであることを画面に明記する。
+  viewer.creditDisplay.addStaticCredit(
+    new Credit('<a href="https://www.mlit.go.jp/plateau/" target="_blank">PLATEAU（国土交通省）</a>', true),
+  );
+
+  return tileset;
+}
+
+/**
+ * 【概要】カメラを東京駅の南側上空に置き、北向きに斜めから見下ろす（建物を立体的に見せるため）。
  * 【引数】viewer - 対象の Viewer
  * 【戻り値】なし
  */
 function setInitialView(viewer: Viewer): void {
-  // fromDegrees(経度, 緯度, 高さ[m]) で、地球中心を原点とする3次元座標（Cartesian3）に変換する。
-  // Cesium の内部座標はすべてこの「地球中心直交座標」。緯度経度のままでは扱えない。
   viewer.camera.setView({
-    destination: Cartesian3.fromDegrees(139.767, 35.681, 20000),
+    // fromDegrees(経度, 緯度, 高さ[m]) で、地球中心を原点とする3次元座標（Cartesian3）に変換する。
+    destination: Cartesian3.fromDegrees(139.767, 35.665, 1500),
+    orientation: {
+      heading: CesiumMath.toRadians(0),   // 方位：0度 = 北を向く
+      pitch: CesiumMath.toRadians(-35),   // 俯角：-90度で真下、0度で水平。-35度で斜め見下ろし
+      roll: 0,
+    },
   });
 }
 
-// --- エントリーポイント ---
-configureCesiumBaseUrl();
-const viewer = createViewer('cesiumContainer');
-setInitialView(viewer);
+/**
+ * 【概要】アプリのエントリーポイント。初期化処理を順番に実行する。
+ * 【引数】なし
+ * 【戻り値】Promise<void>
+ */
+async function main(): Promise<void> {
+  configureCesiumBaseUrl();
+  const viewer = createViewer('cesiumContainer');
+  setInitialView(viewer);
+  await addPlateauBuildings(viewer, PLATEAU_BLDG_URL);
+}
+
+// main() の中で起きた例外（URL の間違い・通信エラーなど）を握りつぶさず Console に出す
+main().catch((error) => {
+  console.error('初期化に失敗しました:', error);
+});
