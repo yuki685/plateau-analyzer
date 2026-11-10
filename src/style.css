@@ -1,98 +1,443 @@
 /*
- * 画面全体に CesiumJS を表示するための最小スタイル。
+ * 画面全体に CesiumJS を表示し、その上にすりガラス調の操作パネルを重ねる。
  *
  * height: 100% は「親要素の高さの 100%」を意味するため、
  * html → body → #cesiumContainer の順に、親から高さを確定させていく必要がある。
  * どこか1つでも欠けると、描画領域の高さが 0px になり何も表示されない。
  */
+
+/* 色や余白は変数にまとめ、パネル全体で同じ値を使う */
+:root {
+  --glass-bg: rgba(14, 18, 28, 0.55); /* すりガラスの地の色（明るい地図の上でも文字が読めるよう、暗めに色を付ける） */
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-highlight: rgba(255, 255, 255, 0.08);
+  --text: #f5f7fb;
+  --text-muted: rgba(235, 240, 250, 0.68);
+  --accent: #4fc3f7; /* 操作部品の色（水面の青に合わせる） */
+  --danger: #fb6a4a; /* 浸水の色（凡例の中間の赤） */
+  --radius: 16px;
+  --font: 'Inter', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', system-ui, sans-serif;
+}
+
 html,
 body,
 #cesiumContainer {
   width: 100%;
   height: 100%;
-  margin: 0;    /* ブラウザ既定の余白（body の 8px など）を消す */
+  margin: 0; /* ブラウザ既定の余白（body の 8px など）を消す */
   padding: 0;
   overflow: hidden; /* スクロールバーが出て描画領域がずれるのを防ぐ */
 }
 
-/* 水位パネル：Cesium の描画領域の上に重ねて、画面左上に固定する */
-.flood-panel {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  z-index: 1; /* Cesium の canvas より手前に表示する */
-  width: min(280px, calc(100vw - 24px)); /* スマホの狭い画面でもはみ出さないようにする */
-  box-sizing: border-box;
-  padding: 12px 16px;
-  background: rgba(20, 24, 32, 0.8);
-  color: #fff;
-  border-radius: 8px;
-  font: 14px/1.6 system-ui, sans-serif;
-}
-
-.flood-panel input[type='range'] {
-  width: 100%;
-}
-
-/* 凡例：色見本と説明を横に並べる */
-.flood-legend {
-  margin: 8px 0;
-  padding: 0;
-  list-style: none;
-}
-
-.flood-legend li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.flood-legend span {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border-radius: 2px;
-}
-
-/* 表示モードの選択欄をパネルの幅いっぱいに広げる */
-.flood-panel select {
-  width: 100%;
-  margin-bottom: 8px;
-}
-
-/* 地域の読み込み状況：選択欄の下に小さく表示する */
-.area-status {
-  display: block;
-  margin: -4px 0 8px;
-  opacity: 0.8;
-}
 /* hidden 属性を付けた要素は、display を指定したクラスが付いていても必ず隠す */
 [hidden] {
   display: none !important;
 }
 
-/* 見出しの文字（地域・表示モードなど） */
-.panel-label {
-  display: block;
+/* ───────── パネル本体（すりガラス） ───────── */
+
+.flood-panel {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 1; /* Cesium の canvas より手前に表示する */
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: calc(100% - 32px);
+  box-sizing: border-box;
+  color: var(--text);
+  font: 13px/1.6 var(--font);
+  background: linear-gradient(160deg, var(--glass-highlight), transparent 40%), var(--glass-bg);
+  /* backdrop-filter：パネルの後ろに見える地図をぼかす（すりガラスの効果） */
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-/* 自動読み込みのチェックボックス */
-.auto-toggle {
+/* ───────── ヘッダー（タイトルと折りたたみボタン） ───────── */
+
+.panel-header {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 2px 0 6px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 14px 14px 16px;
 }
 
-/* 地域の検索欄と、その下に重ねて表示する候補の一覧 */
-.area-search {
-  position: relative;
-  margin-bottom: 8px;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
+.brand h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.brand p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* ロゴマーク：赤い建物が青い水面に浸かっている様子を、グラデーションだけで描く */
+.brand-mark {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background:
+    linear-gradient(to top, rgba(79, 195, 247, 0.9) 0 38%, transparent 38%),
+    linear-gradient(to right, transparent 0 22%, #fb6a4a 22% 44%, transparent 44% 56%, #a50f15 56% 78%, transparent 78%)
+      bottom / 100% 80% no-repeat,
+    rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--glass-border);
+}
+
+.icon-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.icon-button:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.icon-button svg {
+  transition: transform 0.25s ease;
+}
+
+/* ───────── 折りたためる部分 ───────── */
+
+/*
+ * grid の行の高さを 1fr ⇔ 0fr で切り替えると、中身の高さが分からなくても、なめらかに開閉できる
+ * （height: auto はアニメーションできないため、この方法を使う）
+ */
+.panel-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-height: 0;
+}
+
+/* 開閉のアニメーションは、最初の状態が決まった後（data-ready が付いてから）だけ行う
+   （スマホで「開いた状態 → 閉じる」アニメーションが、ページを開いた直後に見えてしまうのを防ぐ） */
+.flood-panel[data-ready] .panel-body {
+  transition: grid-template-rows 0.25s ease;
+}
+
+.panel-body-inner {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 16px 16px;
+  /* 画面が低くてスクロールが出るとき、スクロールバーを細く・目立たない色にする */
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}
+
+.flood-panel[data-collapsed] .panel-body {
+  grid-template-rows: 0fr;
+}
+
+.flood-panel[data-collapsed] .panel-body-inner {
+  overflow: hidden;
+  padding-bottom: 0; /* 下の余白が残ると、閉じても区切り線が少し見えてしまうため */
+}
+
+.flood-panel[data-collapsed] .icon-button svg {
+  transform: rotate(180deg);
+}
+
+/* ───────── セクション ───────── */
+
+.panel-section {
+  padding: 12px 0;
+  border-top: 1px solid var(--glass-border);
+}
+
+.panel-section h2 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+}
+
+.area-status {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* ───────── 入力部品 ───────── */
+
+.custom-select-button,
 .area-search input[type='search'] {
   width: 100%;
   box-sizing: border-box;
+  padding: 8px 10px;
+  color: var(--text);
+  font: inherit;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.custom-select-button:focus-visible,
+.custom-select-button[aria-expanded='true'],
+.area-search input[type='search']:focus {
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.area-search input[type='search']::placeholder {
+  color: var(--text-muted);
+}
+
+/* ───────── 解析モードのドロップダウン（customSelect.ts が作る。地域の検索候補と同じ見た目） ───────── */
+
+.custom-select {
+  position: relative;
+}
+
+.custom-select-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.custom-select-button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis; /* 公式シナリオ名は長いので、ボタンでは省略して1行にする */
+}
+
+.custom-select-button svg {
+  flex: none;
+  opacity: 0.8;
+  transition: transform 0.2s;
+}
+
+.custom-select-button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* 一覧：地域の検索候補（.area-suggestions）と同じ見た目にする */
+.custom-select-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  color: var(--text);
+  background: rgba(20, 24, 34, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}
+
+.custom-select-list [role='option'] {
+  padding: 6px 10px 6px 26px;
+  border-radius: 6px;
+  cursor: pointer;
+  position: relative;
+}
+
+/* 選ばれている項目には、左にチェックの印を付ける */
+.custom-select-list [aria-selected='true']::before {
+  content: '✓';
+  position: absolute;
+  left: 9px;
+  color: var(--accent);
+}
+
+.custom-select-list .active,
+.custom-select-list [role='option']:hover {
+  background: rgba(79, 195, 247, 0.22);
+}
+
+.custom-select-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+/* スイッチ：チェックボックスの見た目を消して、つまみが左右に動くスイッチとして描く */
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 8px;
+  cursor: pointer;
+}
+
+.switch input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.switch input::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s;
+}
+
+.switch input:checked {
+  background: var(--accent);
+}
+
+.switch input:checked::after {
+  transform: translateX(14px);
+}
+
+.switch input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 水位：数値を大きく表示し、スライダーは操作部品の色にする */
+.bathtub-controls {
+  margin-top: 12px;
+}
+
+.level-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.level-label strong {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums; /* 数字の幅をそろえ、スライダーを動かしても文字が揺れないようにする */
+}
+
+.level-label small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.flood-panel input[type='range'] {
+  width: 100%;
+  margin: 6px 0 10px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* ───────── 結果 ───────── */
+
+.flood-stats {
+  font-variant-numeric: tabular-nums;
+}
+
+/* main.ts が出力する、浸水棟数の大きな数字 */
+.flood-stats .stat-number {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--danger);
+  line-height: 1.2;
+}
+
+.flood-stats .stat-total {
+  color: var(--text-muted);
+}
+
+/* 浸水した建物の割合を表す棒 */
+.ratio-bar {
+  height: 6px;
+  margin: 8px 0 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+
+.ratio-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: linear-gradient(to right, #fcae91, #fb6a4a, #a50f15);
+  border-radius: inherit;
+  transition: width 0.3s ease;
+}
+
+/* 凡例：色見本と説明を横に並べる */
+.flood-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.flood-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flood-legend span {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+/* ───────── 地域の検索候補 ───────── */
+
+.area-search {
+  position: relative;
 }
 
 .area-suggestions {
@@ -103,13 +448,16 @@ body,
   z-index: 2;
   max-height: 240px;
   overflow-y: auto;
-  margin: 2px 0 0;
-  padding: 4px 0;
+  margin: 4px 0 0;
+  padding: 4px;
   list-style: none;
-  background: #fff;
-  color: #111;
-  border-radius: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  color: var(--text);
+  background: rgba(20, 24, 34, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 
 .area-suggestions li {
@@ -117,25 +465,28 @@ body,
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
 /* キーボードで選んでいる候補と、マウスを乗せている候補を強調する */
 .area-suggestions li[aria-selected='true'],
 .area-suggestions li:hover {
-  background: #e3f2fd;
+  background: rgba(79, 195, 247, 0.22);
 }
 
 .area-suggestions small {
-  color: #666;
+  color: var(--text-muted);
 }
 
-/* 表示モードの説明：短い説明と ⓘ ボタンを横に並べ、詳しい説明はツールチップで重ねて表示する */
+/* ───────── 解析モードの説明とツールチップ ───────── */
+
 .mode-note {
   position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
+  color: var(--text-muted);
 }
 
 .info-button {
@@ -143,10 +494,10 @@ body,
   width: 18px;
   height: 18px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-border);
   border-radius: 50%;
-  background: none;
-  color: #fff;
   font: italic bold 11px/1 serif;
   cursor: help;
 }
@@ -157,11 +508,12 @@ body,
   right: 0;
   bottom: calc(100% + 6px); /* 説明の上に表示する（パネルの下端からはみ出さないように） */
   z-index: 3;
-  padding: 8px 10px;
-  background: #fff;
-  color: #111;
-  border-radius: 6px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  padding: 10px 12px;
+  color: var(--text);
+  background: rgba(20, 24, 34, 0.95);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   font-size: 12px;
   line-height: 1.6;
   opacity: 0;
@@ -175,4 +527,467 @@ body,
 .mode-note[data-open] .tooltip {
   opacity: 1;
   visibility: visible;
+}
+
+/* ヘッダー右上のボタン（使い方・折りたたみ）を横に並べる */
+.header-actions {
+  display: flex;
+  gap: 6px;
+}
+
+#helpButton {
+  font: 700 14px/1 var(--font);
+}
+
+/* ───────── 地域の読み込み方の切り替え（自動取得／地域選択） ───────── */
+
+/* セグメントボタン：ラジオボタンを隠し、選ばれている側のラベルを明るく塗る */
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0; /* 見えなくするが、キーボード操作（←→キー）や読み上げはそのまま使える */
+  pointer-events: none;
+}
+
+.segmented span {
+  display: block;
+  padding: 6px 0;
+  text-align: center;
+  color: var(--text-muted);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.segmented input:checked + span {
+  color: #0b1220;
+  font-weight: 600;
+  background: var(--accent);
+}
+
+.segmented input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ───────── 使い方の説明（はじめて開いたときのモーダル） ───────── */
+
+.welcome {
+  width: min(480px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 24px;
+  color: var(--text);
+  font: 13px/1.7 var(--font);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.1), transparent 45%), rgba(14, 18, 28, 0.72);
+  backdrop-filter: blur(22px) saturate(1.5);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  border: 1px solid var(--glass-border);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+
+/* モーダルの後ろ（地図）を暗くして、少しぼかす */
+.welcome::backdrop {
+  background: rgba(5, 8, 15, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.welcome[open] {
+  animation: welcome-in 0.25s ease;
+}
+
+@keyframes welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+.welcome-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.welcome-head .brand-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+
+.welcome-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.welcome-head p,
+.welcome-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.welcome-lead {
+  margin: 0 0 16px;
+}
+
+/* 手順：番号を丸で囲んで、左に並べる */
+.welcome-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.welcome-steps li {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  column-gap: 10px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  counter-increment: step;
+}
+
+.welcome-steps li::before {
+  content: counter(step);
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  color: #0b1220;
+  font-weight: 700;
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+.welcome-steps span {
+  color: var(--text-muted);
+}
+
+.welcome form {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+.primary-button {
+  padding: 9px 22px;
+  color: #0b1220;
+  font: 600 14px/1 var(--font);
+  background: var(--accent);
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+
+.primary-button:hover {
+  filter: brightness(1.1);
+}
+
+/* ───────── 建物の情報カード（建物をクリック・タップしたときに、画面右上に表示する） ───────── */
+
+.building-card {
+  position: absolute;
+  top: 56px; /* 右上の Cesium のホームボタンの下に置く */
+  right: 16px;
+  z-index: 1;
+  width: 320px;
+  max-height: calc(100% - 130px); /* 画面下の出典表示に重ならないようにする */
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 14px 16px 16px;
+  color: var(--text);
+  font: 13px/1.6 var(--font);
+  background: linear-gradient(160deg, var(--glass-highlight), transparent 40%), var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  animation: card-in 0.2s ease;
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.card-header h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.card-header p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* 浸水深：区分の色の帯と、大きな数字 */
+.card-depth {
+  display: flex;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+}
+
+.depth-chip {
+  flex: none;
+  width: 6px;
+  border-radius: 3px;
+}
+
+.card-depth small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.card-depth strong {
+  display: block;
+  font-size: 22px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「名前：値」の一覧を、2列の表のように並べる */
+.card-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.card-facts dt {
+  color: var(--text-muted);
+}
+
+.card-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere; /* 長い ID や英字の値でも、カードからはみ出さないようにする */
+}
+
+.card-all {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.card-all summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.card-all .card-facts {
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+/*
+ * すべての属性：公式シナリオの属性名のように、とても長い名前があるため、2列にせず「名前の下に値」を縦に並べる
+ * （2列だと、名前の列が最も長い名前の幅まで広がり、値が右にはみ出して大きな空白ができてしまう）
+ */
+.card-all .card-facts {
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+
+.card-all .card-facts dt {
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.card-all .card-facts dt:first-child {
+  border-top: none;
+}
+
+.card-all .card-facts dd {
+  padding-bottom: 6px;
+  font-size: 12px;
+}
+
+/* やや狭い画面（タブレットや、狭いウィンドウ）：建物カードを、左のパネルの右側に収める（重ならないようにする） */
+@media (min-width: 601px) and (max-width: 900px) {
+  .building-card {
+    left: 352px; /* パネルの右端（16px + 320px）＋すき間 16px */
+    width: auto;
+  }
+}
+
+/* ───────── スマホ（狭い画面）：パネルを画面下に、横幅いっぱいで表示する ───────── */
+
+@media (max-width: 600px) {
+  .flood-panel {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 60px; /* Cesium の出典表示（スマホでは2行・約 50px）を隠さないように、その上に置く */
+    width: auto;
+    max-height: 50%; /* 開いても、地図が半分以上は見えるようにする */
+    font-size: 12px;
+  }
+
+  /* 建物カード：画面の上側に、横幅いっぱいで表示する（下のパネルと重ならないよう、高さは控えめにする） */
+  .building-card {
+    top: 8px;
+    left: 8px;
+    right: 48px; /* 右上の Cesium のホームボタンを隠さない */
+    width: auto;
+    max-height: 38%;
+    padding: 12px;
+    font-size: 12px;
+  }
+
+  .card-depth strong {
+    font-size: 18px;
+  }
+
+  /*
+   * 解析モードの一覧：パネルの中に開くと、パネルの下端で切れて数件しか見えない。
+   * そこで、一覧の基準（containing block）をパネル全体にして、パネルいっぱいに重ねて表示する。
+   * .custom-select の position を static にすると、一覧（position: absolute）の基準は、
+   * その外側で最も近い「位置指定のある要素」＝ .flood-panel になる。
+   * また、基準がスクロールする部分（.panel-body-inner）より外側になるので、スクロールの枠で切られなくなる。
+   */
+  .custom-select {
+    position: static;
+  }
+
+  .custom-select-list {
+    top: 8px;
+    bottom: 8px;
+    left: 8px;
+    right: 8px;
+    max-height: none;
+    margin: 0;
+    z-index: 5;
+    background: rgba(16, 20, 30, 0.97);
+  }
+
+  /* 使い方のモーダル：余白と見出しを小さくして、1画面に収める */
+  .welcome {
+    padding: 18px;
+    font-size: 12px;
+  }
+
+  .welcome-head h2 {
+    font-size: 15px;
+  }
+
+  .welcome-steps li {
+    padding: 8px 10px;
+  }
+
+  /* ヘッダーを低くする（一言説明は、使い方のモーダルで読めるので省く） */
+  .panel-header {
+    padding: 8px 8px 8px 12px;
+  }
+
+  .brand p {
+    display: none;
+  }
+
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+  }
+
+  .icon-button {
+    width: 30px;
+    height: 30px;
+  }
+
+  .panel-body-inner {
+    padding: 0 12px 10px;
+  }
+
+  /* 下に置いたパネルは、閉じたときに矢印が上（開く方向）を向くようにする */
+  .icon-button svg {
+    transform: rotate(180deg);
+  }
+
+  .flood-panel[data-collapsed] .icon-button svg {
+    transform: none;
+  }
+
+  /*
+   * 折りたたんだとき：全部は隠さず、水位のスライダーと浸水棟数だけを残す（ミニ表示）。
+   * 地図を見ながら、水位を動かして結果を確かめられるようにするため。
+   */
+  .flood-panel[data-collapsed] .panel-body {
+    grid-template-rows: 1fr;
+  }
+
+  .flood-panel[data-collapsed] .panel-section:first-child,
+  .flood-panel[data-collapsed] .panel-section h2,
+  .flood-panel[data-collapsed] .custom-select,
+  .flood-panel[data-collapsed] .bathtub-controls .switch,
+  .flood-panel[data-collapsed] #waterSurfaceInfo,
+  .flood-panel[data-collapsed] .ratio-bar,
+  .flood-panel[data-collapsed] .flood-legend,
+  .flood-panel[data-collapsed] .mode-note,
+  .flood-panel[data-collapsed] .stat-total {
+    display: none;
+  }
+
+  .flood-panel[data-collapsed] .panel-section {
+    padding: 6px 0;
+  }
+
+  .flood-panel[data-collapsed] .panel-body-inner {
+    padding-bottom: 10px; /* スマホのミニ表示では、下の余白を残す */
+  }
+
+  .flood-panel[data-collapsed] .bathtub-controls {
+    margin-top: 0;
+  }
+
+  .flood-panel[data-collapsed] .level-label strong {
+    font-size: 16px;
+  }
+
+  .flood-panel[data-collapsed] input[type='range'] {
+    margin: 2px 0 0;
+  }
+
+  .flood-panel[data-collapsed] .stat-number {
+    font-size: 18px;
+  }
 }

@@ -62,16 +62,29 @@ export class AutoAreaLoader {
   }
 
   /**
-   * 【概要】自動読み込みを開始する。カメラの移動が止まるたびに、読み込む地域を判断し直す。
+   * 【概要】自動読み込みを開始する（pause で一時停止していた場合は、再開する）。
+   *         カメラの移動が止まるたびに、読み込む地域を判断し直す。
    * 【戻り値】なし
    */
   enable(): void {
-    if (this.enabled) return;
+    if (this.enabled && this.removeMoveEndListener) return; // すでに動いている
     this.enabled = true;
     this.removeMoveEndListener = this.viewer.camera.moveEnd.addEventListener(() => {
       void this.refresh();
     });
     void this.refresh(); // 開始した時点のカメラ位置で、1回判断する
+  }
+
+  /**
+   * 【概要】自動読み込みを一時停止する。読み込んだ地域は片付けずに表示したまま、新しい地域を読み込まなくなる。
+   *         （「地域選択」に切り替えてから、地域を選ぶまでの間に使う）
+   * 【戻り値】なし
+   */
+  pause(): void {
+    if (!this.enabled) return;
+    this.removeMoveEndListener?.();
+    this.removeMoveEndListener = null;
+    this.refreshSeq++; // 実行中の refresh があれば、その結果を無効にする
   }
 
   /**

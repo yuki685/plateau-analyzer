@@ -26,6 +26,8 @@ import { BuildingRegistry } from './buildingRegistry.ts';
 import { FloodAnalyzer } from './floodAnalyzer.ts';
 import { FloodColorizer } from './floodColorizer.ts';
 import { WaterSurface } from './waterSurface.ts';
+import { BuildingCard } from './buildingCard.ts';
+import { enhanceSelect } from './customSelect.ts';
 import { fetchBuildingAreas, type BuildingArea } from './plateauCatalog.ts';
 import { AutoAreaLoader } from './autoAreaLoader.ts';
 import { searchAreas } from './areaSearch.ts';
@@ -97,6 +99,8 @@ function createViewer(containerId: string): Viewer {
     animation: false,            // 左下の時計
     sceneModePicker: false,      // 3D / 2D 切替
     navigationHelpButton: false, // 操作方法のヘルプ
+    infoBox: false,              // 標準の属性表示（長くて見切れるため、代わりに buildingCard.ts のカードを使う）
+    selectionIndicator: false,   // 選んだ物体の緑の枠（建物の強調は、カードの輪郭表示で行う）
   });
 }
 
@@ -129,11 +133,13 @@ async function applyPlateauTerrain(viewer: Viewer): Promise<void> {
  * 【戻り値】なし
  */
 function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: BuildingArea[]): void {
-  const autoToggle = document.querySelector<HTMLInputElement>('#autoAreaToggle');
+  const autoRadio = document.querySelector<HTMLInputElement>('#areaModeAuto');
+  const manualRadio = document.querySelector<HTMLInputElement>('#areaModeManual');
+  const searchBox = document.querySelector<HTMLElement>('#areaSearchBox');
   const searchInput = document.querySelector<HTMLInputElement>('#areaSearch');
   const suggestionList = document.querySelector<HTMLUListElement>('#areaSuggestions');
   const areaStatus = document.querySelector<HTMLElement>('#areaStatus');
-  if (!autoToggle || !searchInput || !suggestionList || !areaStatus) {
+  if (!autoRadio || !manualRadio || !searchBox || !searchInput || !suggestionList || !areaStatus) {
     console.error('地域の選択欄が見つかりません。index.html を確認してください。');
     return;
   }
@@ -169,8 +175,8 @@ function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: Bu
     try {
       const tileset = await Cesium3DTileset.fromUrl(area.url);
 
-      // 読み込みを待っている間に「自動」に戻された場合は、シーンに追加せずに破棄する
-      if (autoToggle.checked) {
+      // 読み込みを待っている間に「自動取得」に戻された場合は、シーンに追加せずに破棄する
+      if (autoRadio.checked) {
         tileset.destroy();
         return;
       }
@@ -246,7 +252,6 @@ function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: Bu
   const selectArea = (area: BuildingArea): void => {
     searchInput.value = `${area.label}（${area.prefecture}）`;
     closeSuggestions();
-    autoToggle.checked = false;
     autoLoader.disable(); // 自動で読み込んだ地域をすべて片付けてから、手動で読み込む
     void loadManual(area, true);
   };
@@ -278,23 +283,111 @@ function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: Bu
 
   searchInput.addEventListener('blur', closeSuggestions);
 
-  // ---- 自動読み込みのオン・オフ ----
-  autoToggle.addEventListener('change', () => {
-    if (autoToggle.checked) {
+  // ---- 読み込み方の切り替え（自動取得 ⇔ 地域選択） ----
+
+  /**
+   * 【概要】選ばれている読み込み方に合わせて、検索欄の表示と自動読み込みを切り替える。
+   *         地域選択に切り替えても、地域を選ぶまでは、自動で読み込んだ建物をそのまま表示しておく（自動読み込みは一時停止）。
+   * 【戻り値】なし
+   */
+  const applyAreaMode = (): void => {
+    if (autoRadio.checked) {
+      searchBox.hidden = true;
+      closeSuggestions();
       unloadManual(); // 手動で読み込んだ地域を片付けてから、自動に切り替える
       searchInput.value = '';
       autoLoader.enable();
     } else {
-      autoLoader.disable();
+      autoLoader.pause(); // 表示中の建物は残し、カメラを動かしても新しい地域は読み込まない
+      searchBox.hidden = false;
+      searchInput.focus();
       areaStatus.textContent = '地域を検索して選んでください';
     }
-  });
+  };
+  autoRadio.addEventListener('change', applyAreaMode);
+  manualRadio.addEventListener('change', applyAreaMode);
 
   // 検索欄を使えるようにして、最初は「自動」で始める（setInitialView の視点＝東京駅周辺が読み込まれる）
   searchInput.disabled = false;
   searchInput.placeholder = '地域を検索（例：千代田、大阪 中央）';
-  autoToggle.checked = true;
-  autoLoader.enable();
+  autoRadio.checked = true;
+  applyAreaMode();
+}
+
+// 使い方の説明を、すでに見たかどうかを覚えておく、ブラウザの保存領域（localStorage）のキー
+const WELCOME_SEEN_KEY = 'plateau-analyzer:welcome-seen';
+
+/**
+ * 【概要】使い方の説明（モーダル）を、はじめて開いたときだけ表示する。ヘッダーの「?」ボタンで、いつでも開き直せる。
+ *         localStorage は、プライベートブラウズなどで使えない（例外が出る）ことがあるので、try/catch で囲む。
+ *         使えない場合は、毎回表示する。
+ * 【戻り値】なし
+ */
+function setupWelcomeDialog(): void {
+  const dialog = document.querySelector<HTMLDialogElement>('#welcomeDialog');
+  const helpButton = document.querySelector<HTMLButtonElement>('#helpButton');
+  if (!dialog || !helpButton) return;
+
+  helpButton.addEventListener('click', () => dialog.showModal());
+  // 閉じたら（「はじめる」ボタン・Esc キーのどちらでも）、見たことを記録する
+  dialog.addEventListener('close', () => {
+    try {
+      localStorage.setItem(WELCOME_SEEN_KEY, '1');
+    } catch {
+      // 保存できなくても、次回もう一度表示されるだけなので、何もしない
+    }
+  });
+  // ダイアログの外側（暗くなった背景）をクリックしても閉じる
+  // ※ 背景のクリックも target は dialog 自身になるため、クリックした位置がダイアログの枠の外かどうかで判断する
+  dialog.addEventListener('click', (event) => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    const inside =
+      event.clientX >= rect.left && event.clientX <= rect.right &&
+      event.clientY >= rect.top && event.clientY <= rect.bottom;
+    if (!inside) dialog.close();
+  });
+
+  let seen = false;
+  try {
+    seen = localStorage.getItem(WELCOME_SEEN_KEY) === '1';
+  } catch {
+    seen = false;
+  }
+  if (!seen) dialog.showModal();
+}
+
+/**
+ * 【概要】ヘッダーのボタンで、パネルを折りたためるようにする（地図を広く見たいとき用）。
+ *         狭い画面（スマホ）では、地図が隠れないように、最初は折りたたんでおく。
+ *         スマホで折りたたんだときは、水位のスライダーと浸水棟数だけを残す（style.css で設定）。
+ * 【戻り値】なし
+ */
+function setupPanelToggle(): void {
+  const panel = document.querySelector<HTMLElement>('#floodPanel');
+  const button = document.querySelector<HTMLButtonElement>('#panelToggle');
+  if (!panel || !button) return;
+
+  /**
+   * 【概要】パネルの開閉状態を、見た目（data-collapsed 属性）とボタンの読み上げ用の情報に反映する。
+   * 【引数】collapsed - 折りたたむなら true
+   * 【戻り値】なし
+   */
+  const setCollapsed = (collapsed: boolean): void => {
+    panel.toggleAttribute('data-collapsed', collapsed);
+    button.setAttribute('aria-expanded', String(!collapsed));
+    // スマホでは、閉じても水位と棟数のミニ表示が残るので、ボタンの説明を「詳しい設定」にする
+    const narrow = window.matchMedia('(max-width: 600px)').matches;
+    button.setAttribute(
+      'aria-label',
+      collapsed ? (narrow ? '詳しい設定を開く' : 'パネルを開く') : 'パネルを折りたたむ',
+    );
+  };
+
+  setCollapsed(window.matchMedia('(max-width: 600px)').matches);
+  // 最初の状態が画面に反映された後で、開閉のアニメーションを有効にする（style.css の data-ready）
+  requestAnimationFrame(() => panel.setAttribute('data-ready', ''));
+  button.addEventListener('click', () => setCollapsed(!panel.hasAttribute('data-collapsed')));
 }
 
 /**
@@ -491,7 +584,12 @@ function createBathtubStyle(waterLevelM: number): Cesium3DTileStyle {
  *         memory   - Wasm の線形メモリ
  * 【戻り値】なし
  */
-function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: WebAssembly.Memory): void {
+function startFloodAnalysis(
+  viewer: Viewer,
+  registry: BuildingRegistry,
+  memory: WebAssembly.Memory,
+  buildingCard: BuildingCard,
+): void {
   const analyzer = new FloodAnalyzer(memory);
   const colorizer = new FloodColorizer();
 
@@ -505,13 +603,17 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
   const modeNoteTooltip = document.querySelector<HTMLElement>('#modeNoteTooltip');
   const waterSurfaceToggle = document.querySelector<HTMLInputElement>('#waterSurfaceToggle');
   const waterSurfaceInfo = document.querySelector<HTMLElement>('#waterSurfaceInfo');
+  const ratioBar = document.querySelector<HTMLElement>('#floodRatioBar');
   if (
     !modeSelect || !officialGroup || !bathtubControls || !slider || !valueLabel || !stats ||
-    !modeNote || !modeNoteTooltip || !waterSurfaceToggle || !waterSurfaceInfo
+    !modeNote || !modeNoteTooltip || !waterSurfaceToggle || !waterSurfaceInfo || !ratioBar
   ) {
     console.error('水位パネルの要素が見つかりません。index.html を確認してください。');
     return;
   }
+
+  // 解析モードの選択欄を、地域の検索候補と同じデザインのドロップダウンにする（値は元の select に入る）
+  const modeDropdown = enhanceSelect(modeSelect);
 
   slider.value = String(WATER_LEVEL_ORTHOMETRIC_M);
 
@@ -601,7 +703,10 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
       previousMode = mode;
     }
 
-    let statsText: string;
+    // 結果の表示：棟数を数えられるモードは statsHtml（数字を大きく表示）、数えられないモードは statsText を使う
+    let statsText = '';
+    let statsHtml: string | null = null;
+    let floodedRatio = 0; // 浸水した建物の割合（0〜1）。割合を表す棒の幅に使う
     if (mode === BATHTUB_STYLE_MODE) {
       // スタイル式方式：すべてのタイルセットに式を設定するだけ。実際の色付けは、次のフレームで Cesium が行う
       const style = createBathtubStyle(waterLevelM);
@@ -614,12 +719,14 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
       const depths =
         mode === BATHTUB_MODE ? analyzer.compute(waterLevelM) : analyzer.readAttributeDepths(mode);
       const { floodedCount } = colorizer.apply(analyzer, depths);
-      statsText =
-        `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
-        `${analyzer.uniqueBuildingCount.toLocaleString()} 棟（読み込み済みの建物のうち）`;
+      floodedRatio = analyzer.uniqueBuildingCount > 0 ? floodedCount / analyzer.uniqueBuildingCount : 0;
+      // 数値だけを埋め込むので、innerHTML を使っても安全（外部から来た文字列は含まない）
+      statsHtml =
+        `<span class="stat-number">${floodedCount.toLocaleString()}</span> 棟が浸水` +
+        `<span class="stat-total"> / 読み込み済み ${analyzer.uniqueBuildingCount.toLocaleString()} 棟（${(floodedRatio * 100).toFixed(1)}%）</span>`;
       // 地域によっては属性 _zmin が欠けている可能性があるので、欠損があれば件数を表示する
       if (analyzer.invalidBuildingCount > 0) {
-        statsText += `（_zmin 欠損 ${analyzer.invalidBuildingCount.toLocaleString()} 棟）`;
+        statsHtml += `<br><span class="stat-total">_zmin 欠損 ${analyzer.invalidBuildingCount.toLocaleString()} 棟</span>`;
       }
     }
 
@@ -635,18 +742,43 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
         ? '水面の高さを計算中…（建物と地形の読み込みを待っています）'
         : `ジオイド高 約 ${geoid.toFixed(1)} m で楕円体高に換算（周辺の建物から推定）`;
     valueLabel.textContent = waterLevelM.toFixed(1);
-    stats.textContent = statsText;
+    if (statsHtml !== null) {
+      stats.innerHTML = statsHtml;
+    } else {
+      stats.textContent = statsText;
+    }
+    ratioBar.style.width = `${(floodedRatio * 100).toFixed(1)}%`;
     const note =
       mode === BATHTUB_MODE ? MODE_NOTES.bathtub
       : mode === BATHTUB_STYLE_MODE ? MODE_NOTES.bathtubStyle
       : MODE_NOTES.official;
     modeNote.textContent = note.short;
     modeNoteTooltip.textContent = note.detail;
+    modeDropdown.sync(); // 選択肢の入れ替えで、モードが JavaScript から変わった場合に、表示を合わせる
+    buildingCard.refresh(); // 建物カードを開いていれば、浸水深を今のモード・水位で表示し直す
 
     inputMs = performance.now() - start;
     measuredMode = mode === BATHTUB_MODE ? 'Rust方式' : mode === BATHTUB_STYLE_MODE ? 'スタイル式' : '公式';
     pendingMeasure = true;
   };
+
+  // 建物カードの浸水深は、今のモード・水位で求める（バスタブ：水位 − 地面の標高 / 公式：建物の属性）
+  buildingCard.setDepthSource((feature) => {
+    const mode = modeSelect.value;
+    if (mode === BATHTUB_MODE || mode === BATHTUB_STYLE_MODE) {
+      const level = Number(slider.value);
+      const zMin = Number(feature.getProperty('_zmin') ?? NaN);
+      return {
+        label: `想定水位 ${level.toFixed(1)} m のとき（バスタブモデル）`,
+        depthM: Number.isFinite(zMin) ? Math.max(0, level - zMin) : null,
+      };
+    }
+    const value: unknown = feature.getProperty(mode);
+    return {
+      label: mode.replace(/_浸水深$/, ''), // 公式シナリオ名（末尾の「_浸水深」は省く）
+      depthM: typeof value === 'number' ? value : 0, // 値がない＝浸水想定区域の外（readAttributeDepths と同じ扱い）
+    };
+  });
 
   slider.addEventListener('input', update);
   waterSurfaceToggle.addEventListener('change', update);
@@ -702,6 +834,8 @@ async function main(): Promise<void> {
   // 建物の一覧は、地域を切り替えても同じものを使い続ける（タイルセットの追加・削除だけを知らせる）
   const registry = new BuildingRegistry();
   setupLoadProgress(registry);
+  setupPanelToggle();
+  setupWelcomeDialog();
   const modeNoteInfo = document.querySelector<HTMLButtonElement>('#modeNoteInfo');
   if (modeNoteInfo) setupTooltip(modeNoteInfo);
 
@@ -718,11 +852,15 @@ async function main(): Promise<void> {
   }
 
   const wasm = await initWasm();
-  setupFloodDepthProbe(viewer);
-  setupBuildingInspector(viewer);
+  // 調査用のクリック処理（コンソールに詳しい値を出す）は、開発中だけ使う
+  if (import.meta.env.DEV) {
+    setupFloodDepthProbe(viewer);
+    setupBuildingInspector(viewer);
+  }
+  const buildingCard = new BuildingCard(viewer);
 
   // 浸水解析を先に開始しておく（この時点では建物は0棟。地域が読み込まれると自動で更新される）
-  startFloodAnalysis(viewer, registry, wasm.memory);
+  startFloodAnalysis(viewer, registry, wasm.memory, buildingCard);
 
   if (catalogResult.status === 'fulfilled') {
     setupAreaSelector(viewer, registry, catalogResult.value);
