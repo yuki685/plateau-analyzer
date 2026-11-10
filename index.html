@@ -9,74 +9,187 @@
   <body>
     <!-- CesiumJS の描画先。style.css と main.ts から id="cesiumContainer" で参照する -->
     <div id="cesiumContainer"></div>
-    <!-- 水位パネル：Cesium の画面の上に重ねて表示する（デザインは後で v0 を使って整える） -->
+    <!-- 操作パネル：Cesium の画面の上に重ねて表示する（すりガラス調。ヘッダーのボタンで折りたためる） -->
     <div id="floodPanel" class="flood-panel">
-      <span class="panel-label">地域</span>
-      <label class="auto-toggle">
-        <input id="autoAreaToggle" type="checkbox" checked />
-        カメラの位置に合わせて自動で読み込む
-      </label>
-      <!-- 地域のあいまい検索。候補の一覧は、データカタログ API から取得した地域をもとに main.ts が作る -->
-      <div class="area-search">
-        <input
-          id="areaSearch"
-          type="search"
-          placeholder="地域一覧を読み込み中…"
-          autocomplete="off"
-          role="combobox"
-          aria-expanded="false"
-          aria-controls="areaSuggestions"
-          disabled
-        />
-        <ul id="areaSuggestions" class="area-suggestions" role="listbox" hidden></ul>
-      </div>
-      <!-- 読み込み済み・読み込み中の地域を表示する -->
-      <small id="areaStatus" class="area-status"></small>
-      <!-- 建物タイルの読み込みの進み具合（読み込み中だけ表示する） -->
-      <small id="loadProgress" class="area-status" hidden></small>
-      <label for="floodMode">表示モード</label>
-      <select id="floodMode">
-        <option value="bathtub">バスタブモデル（水位を自由に設定）</option>
-        <option value="bathtub-style">【開発者向け】速度比較：Cesium スタイル式で色付け</option>
-        <!-- 公式の想定浸水深のシナリオは、読み込まれた建物の属性から自動で追加する -->
-        <optgroup id="officialScenarios" label="公式の想定浸水深（PLATEAU 建物属性）"></optgroup>
-      </select>
+      <header class="panel-header">
+        <div class="brand">
+          <!-- ロゴマーク（建物と水面を表す、CSS だけで描いた小さな図形） -->
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div>
+            <h1>PLATEAU Analyzer</h1>
+            <p>3D 都市モデルで、建物の浸水をその場で解析</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <!-- 使い方の説明（最初に表示したモーダル）を、もう一度開くボタン -->
+          <button id="helpButton" type="button" class="icon-button" aria-label="使い方を見る">?</button>
+          <button
+            id="panelToggle"
+            type="button"
+            class="icon-button"
+            aria-expanded="true"
+            aria-controls="panelBody"
+            aria-label="パネルを折りたたむ"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
 
-      <!-- バスタブモデルのときだけ表示する操作部分 -->
-      <div id="bathtubControls">
-        <label for="waterLevel">
-          想定水位（標高）<strong><span id="waterLevelValue">-</span> m</strong>
-        </label>
-        <input id="waterLevel" type="range" min="0" max="30" step="0.1" />
-        <!-- 水面を 3D の半透明の面として表示する（水位より低い地面が水に沈んで見える） -->
-        <label class="auto-toggle">
-          <input id="waterSurfaceToggle" type="checkbox" checked />
-          水面を 3D で表示する
-        </label>
-        <small id="waterSurfaceInfo" class="area-status"></small>
-      </div>
+      <!-- 折りたたむ部分（grid の行の高さを 0 にすることで、なめらかに閉じる） -->
+      <div id="panelBody" class="panel-body">
+        <div class="panel-body-inner">
+          <section class="panel-section">
+            <h2>地域</h2>
+            <!-- 地域の読み込み方の切り替え：自動取得（カメラの位置に合わせる）／地域選択（検索して選ぶ） -->
+            <div class="segmented" role="radiogroup" aria-label="地域の読み込み方">
+              <label>
+                <input id="areaModeAuto" type="radio" name="areaMode" value="auto" checked />
+                <span>自動取得</span>
+              </label>
+              <label>
+                <input id="areaModeManual" type="radio" name="areaMode" value="manual" />
+                <span>地域選択</span>
+              </label>
+            </div>
+            <!-- 地域のあいまい検索（「地域選択」のときだけ表示する）。候補は、データカタログ API の地域から main.ts が作る -->
+            <div id="areaSearchBox" class="area-search" hidden>
+              <input
+                id="areaSearch"
+                type="search"
+                placeholder="地域一覧を読み込み中…"
+                autocomplete="off"
+                role="combobox"
+                aria-expanded="false"
+                aria-controls="areaSuggestions"
+                disabled
+              />
+              <ul id="areaSuggestions" class="area-suggestions" role="listbox" hidden></ul>
+            </div>
+            <!-- 読み込み済み・読み込み中の地域を表示する -->
+            <small id="areaStatus" class="area-status"></small>
+            <!-- 建物タイルの読み込みの進み具合（読み込み中だけ表示する） -->
+            <small id="loadProgress" class="area-status" hidden></small>
+          </section>
 
-      <div id="floodStats">計算中…</div>
-      <ul class="flood-legend">
-        <li><span style="background: #fcae91"></span>0.5 m 未満</li>
-        <li><span style="background: #fb6a4a"></span>0.5〜3 m</li>
-        <li><span style="background: #a50f15"></span>3 m 以上</li>
-      </ul>
-      <!-- 表示モードの説明：短い説明を常に表示し、詳しい説明は ⓘ のツールチップで表示する -->
-      <div class="mode-note">
-        <small id="modeNote"></small>
-        <button
-          id="modeNoteInfo"
-          type="button"
-          class="info-button"
-          aria-label="表示モードの詳しい説明"
-          aria-describedby="modeNoteTooltip"
-        >
-          i
-        </button>
-        <span id="modeNoteTooltip" class="tooltip" role="tooltip"></span>
+          <section class="panel-section">
+            <h2><label for="floodMode">解析モード</label></h2>
+            <select id="floodMode">
+              <option value="bathtub">バスタブモデル（水位を自由に設定）</option>
+              <option value="bathtub-style">【開発者向け】速度比較：Cesium スタイル式で色付け</option>
+              <!-- 公式の想定浸水深のシナリオは、読み込まれた建物の属性から自動で追加する -->
+              <optgroup id="officialScenarios" label="公式の想定浸水深（PLATEAU 建物属性）"></optgroup>
+            </select>
+
+            <!-- バスタブモデルのときだけ表示する操作部分 -->
+            <div id="bathtubControls" class="bathtub-controls">
+              <label for="waterLevel" class="level-label">
+                <span>想定水位（標高）</span>
+                <strong><span id="waterLevelValue">-</span><small> m</small></strong>
+              </label>
+              <input id="waterLevel" type="range" min="0" max="30" step="0.1" />
+              <!-- 水面を 3D の半透明の面として表示する（水位より低い地面が水に沈んで見える） -->
+              <label class="switch">
+                <input id="waterSurfaceToggle" type="checkbox" checked />
+                <span>水面を 3D で表示する</span>
+              </label>
+              <small id="waterSurfaceInfo" class="area-status"></small>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <h2>結果</h2>
+            <div id="floodStats" class="flood-stats">計算中…</div>
+            <!-- 浸水した建物の割合を表す棒（幅は main.ts が設定する） -->
+            <div class="ratio-bar" aria-hidden="true"><span id="floodRatioBar"></span></div>
+            <ul class="flood-legend">
+              <li><span style="background: #fcae91"></span>0.5 m 未満</li>
+              <li><span style="background: #fb6a4a"></span>0.5〜3 m</li>
+              <li><span style="background: #a50f15"></span>3 m 以上</li>
+            </ul>
+            <!-- 解析モードの説明：短い説明を常に表示し、詳しい説明は ⓘ のツールチップで表示する -->
+            <div class="mode-note">
+              <small id="modeNote"></small>
+              <button
+                id="modeNoteInfo"
+                type="button"
+                class="info-button"
+                aria-label="解析モードの詳しい説明"
+                aria-describedby="modeNoteTooltip"
+              >
+                i
+              </button>
+              <span id="modeNoteTooltip" class="tooltip" role="tooltip"></span>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
+    <!-- 建物をクリック・タップしたときに表示する、建物の情報カード（中身は buildingCard.ts が入れる） -->
+    <aside id="buildingCard" class="building-card" aria-labelledby="buildingCardTitle" hidden>
+      <header class="card-header">
+        <div>
+          <h2 id="buildingCardTitle"></h2>
+          <p id="buildingCardSub"></p>
+        </div>
+        <button id="buildingCardClose" type="button" class="icon-button" aria-label="建物の情報を閉じる">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </button>
+      </header>
+      <!-- 今の解析モード・水位での、この建物の浸水深 -->
+      <div class="card-depth">
+        <span id="buildingCardChip" class="depth-chip" aria-hidden="true"></span>
+        <div>
+          <small id="buildingCardDepthLabel"></small>
+          <strong id="buildingCardDepth"></strong>
+          <small id="buildingCardLevel"></small>
+        </div>
+      </div>
+      <dl id="buildingCardFacts" class="card-facts"></dl>
+      <details class="card-all">
+        <summary id="buildingCardAllSummary">すべての属性</summary>
+        <dl id="buildingCardAll" class="card-facts"></dl>
+      </details>
+    </aside>
+
+    <!-- はじめて開いたときに表示する、使い方の説明（<dialog> の showModal で、背景を暗くして手前に出す） -->
+    <dialog id="welcomeDialog" class="welcome" aria-labelledby="welcomeTitle">
+      <div class="welcome-head">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h2 id="welcomeTitle">PLATEAU Analyzer へようこそ</h2>
+          <p>3D 都市モデルで、建物の浸水をその場で解析</p>
+        </div>
+      </div>
+      <p class="welcome-lead">
+        国土交通省の 3D 都市モデル PLATEAU を使い、「水位がここまで上がったら、どの建物が浸水するか」をブラウザだけで解析するツールです。全国の PLATEAU 対応地域で使えます。
+      </p>
+      <ol class="welcome-steps">
+        <li>
+          <strong>地図を動かす</strong>
+          <span>ドラッグで移動、ホイール（スマホは2本指で広げる・つまむ）でズーム、Ctrl＋ドラッグ（スマホは2本指で上下）で視点を傾けます。表示した場所の建物が自動で読み込まれます。</span>
+        </li>
+        <li>
+          <strong>水位を決める</strong>
+          <span>スライダーで想定水位（標高）を動かすと、3D の水面と浸水する建物が、その場で変わります。</span>
+        </li>
+        <li>
+          <strong>結果を見る</strong>
+          <span>建物は浸水の深さで 3 段階の赤に色分けされ、浸水した棟数が表示されます。公式の想定浸水深にも切り替えられます。</span>
+        </li>
+      </ol>
+      <p class="welcome-note">
+        ※ バスタブモデルは「水位より低い場所はすべて浸水する」と考える単純なモデルです。堤防や水の流れは考えないため、実際の浸水の範囲とは異なります。
+      </p>
+      <form method="dialog">
+        <!-- method="dialog" のフォームのボタンを押すと、JavaScript なしでダイアログが閉じる -->
+        <button class="primary-button" autofocus>はじめる</button>
+      </form>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
