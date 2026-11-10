@@ -328,7 +328,15 @@ function setupWelcomeDialog(): void {
   const helpButton = document.querySelector<HTMLButtonElement>('#helpButton');
   if (!dialog || !helpButton) return;
 
-  helpButton.addEventListener('click', () => dialog.showModal());
+  /**
+   * 【概要】操作ガイドを開き、いつも一番上から見せる。
+   * 【戻り値】なし
+   */
+  const open = (): void => {
+    dialog.showModal();
+    dialog.scrollTop = 0; // 前回スクロールした位置が残っていても、先頭に戻す
+  };
+  helpButton.addEventListener('click', open);
   // 閉じたら（「はじめる」ボタン・Esc キーのどちらでも）、見たことを記録する
   dialog.addEventListener('close', () => {
     try {
@@ -354,7 +362,7 @@ function setupWelcomeDialog(): void {
   } catch {
     seen = false;
   }
-  if (!seen) dialog.showModal();
+  if (!seen) open();
 }
 
 /**

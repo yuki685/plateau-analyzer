@@ -21,8 +21,8 @@
           </div>
         </div>
         <div class="header-actions">
-          <!-- 使い方の説明（最初に表示したモーダル）を、もう一度開くボタン -->
-          <button id="helpButton" type="button" class="icon-button" aria-label="使い方を見る">?</button>
+          <!-- 操作ガイド（最初に表示したモーダル）を、もう一度開くボタン -->
+          <button id="helpButton" type="button" class="icon-button text-button">操作ガイド</button>
           <button
             id="panelToggle"
             type="button"
@@ -140,6 +140,8 @@
           </svg>
         </button>
       </header>
+      <!-- ここから下だけがスクロールする（見出しと × ボタンは、スクロールしても常に見えるようにする） -->
+      <div id="buildingCardBody" class="card-body">
       <!-- 今の解析モード・水位での、この建物の浸水深 -->
       <div class="card-depth">
         <span id="buildingCardChip" class="depth-chip" aria-hidden="true"></span>
@@ -154,6 +156,7 @@
         <summary id="buildingCardAllSummary">すべての属性</summary>
         <dl id="buildingCardAll" class="card-facts"></dl>
       </details>
+      </div>
     </aside>
 
     <!-- はじめて開いたときに表示する、使い方の説明（<dialog> の showModal で、背景を暗くして手前に出す） -->
@@ -161,7 +164,8 @@
       <div class="welcome-head">
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
-          <h2 id="welcomeTitle">PLATEAU Analyzer へようこそ</h2>
+          <!-- 開いたときは、この見出しにフォーカスする（一番下の「閉じる」ボタンにフォーカスすると、そこまでスクロールしてしまうため） -->
+          <h2 id="welcomeTitle" tabindex="-1" autofocus>PLATEAU Analyzer へようこそ</h2>
           <p>3D 都市モデルで、建物の浸水をその場で解析</p>
         </div>
       </div>
@@ -181,13 +185,17 @@
           <strong>結果を見る</strong>
           <span>建物は浸水の深さで 3 段階の赤に色分けされ、浸水した棟数が表示されます。公式の想定浸水深にも切り替えられます。</span>
         </li>
+        <li>
+          <strong>建物を調べる</strong>
+          <span>建物をクリック（スマホはタップ）すると、用途・高さ・階数などの情報と、今の水位でのその建物の浸水深が表示されます。</span>
+        </li>
       </ol>
       <p class="welcome-note">
         ※ バスタブモデルは「水位より低い場所はすべて浸水する」と考える単純なモデルです。堤防や水の流れは考えないため、実際の浸水の範囲とは異なります。
       </p>
       <form method="dialog">
         <!-- method="dialog" のフォームのボタンを押すと、JavaScript なしでダイアログが閉じる -->
-        <button class="primary-button" autofocus>はじめる</button>
+        <button class="primary-button">閉じる</button>
       </form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>

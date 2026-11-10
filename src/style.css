@@ -535,8 +535,12 @@ body,
   gap: 6px;
 }
 
-#helpButton {
-  font: 700 14px/1 var(--font);
+/* 文字の入ったボタン（「操作ガイド」）：正方形のアイコンボタンを、文字の長さに合わせて横に広げる */
+.icon-button.text-button {
+  width: auto;
+  padding: 0 12px;
+  font: 600 12px/1 var(--font);
+  white-space: nowrap;
 }
 
 /* ───────── 地域の読み込み方の切り替え（自動取得／地域選択） ───────── */
@@ -594,6 +598,10 @@ body,
   border: 1px solid var(--glass-border);
   border-radius: 20px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  /* 画面が低くて中身が入りきらないときは中でスクロールする。スクロールバーは細く、目立たない色にする */
+  max-height: calc(100% - 32px);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
 }
 
 /* モーダルの後ろ（地図）を暗くして、少しぼかす */
@@ -627,6 +635,7 @@ body,
 }
 
 .welcome-head h2 {
+  outline: none; /* 開いたときに見出しへフォーカスするが、枠線は出さない */
   margin: 0;
   font-size: 18px;
 }
@@ -710,9 +719,11 @@ body,
   z-index: 1;
   width: 320px;
   max-height: calc(100% - 130px); /* 画面下の出典表示に重ならないようにする */
-  overflow-y: auto;
+  /* 見出し（固定）と本文（スクロール）を縦に並べる。カード自体はスクロールさせない */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   box-sizing: border-box;
-  padding: 14px 16px 16px;
   color: var(--text);
   font: 13px/1.6 var(--font);
   /* 透過なし（明るい地図の上でも文字が沈まないように、不透明の濃い色にする） */
@@ -720,9 +731,21 @@ body,
   border: 1px solid var(--glass-border);
   border-radius: var(--radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  animation: card-in 0.2s ease;
+}
+
+/* hidden 属性のときに display: flex で表示されないよう、念のため指定する */
+.building-card[hidden] {
+  display: none;
+}
+
+/* 本文：ここだけがスクロールする */
+.card-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 16px 16px;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
-  animation: card-in 0.2s ease;
 }
 
 @keyframes card-in {
@@ -733,6 +756,9 @@ body,
 }
 
 .card-header {
+  flex: none; /* 見出しは縮めず、常に表示する */
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--glass-border);
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -869,8 +895,20 @@ body,
     right: 48px; /* 右上の Cesium のホームボタンを隠さない */
     width: auto;
     max-height: 38%;
-    padding: 12px;
     font-size: 12px;
+  }
+
+  .card-header {
+    padding: 10px 12px 8px;
+  }
+
+  .card-body {
+    padding: 0 12px 12px;
+  }
+
+  /* 「すべての属性」を開いたときは、カードを少し高くして、下に続きがあることを分かりやすくする */
+  .building-card:has(.card-all[open]) {
+    max-height: 58%;
   }
 
   .card-depth strong {

@@ -82,6 +82,7 @@ const HIDDEN_PROPERTY = /^_(?!zmin$|zmax$)|^attributes$/;
  */
 export class BuildingCard {
   private readonly card: HTMLElement;
+  private readonly body: HTMLElement; // スクロールする部分（見出しより下）
   private readonly title: HTMLElement;
   private readonly subtitle: HTMLElement;
   private readonly chip: HTMLElement;
@@ -107,6 +108,7 @@ export class BuildingCard {
       return element;
     };
     this.card = get('buildingCard');
+    this.body = get('buildingCardBody');
     this.title = get('buildingCardTitle');
     this.subtitle = get('buildingCardSub');
     this.chip = get('buildingCardChip');
@@ -244,7 +246,7 @@ export class BuildingCard {
     this.renderList(this.allList, all);
 
     this.card.hidden = false;
-    this.card.scrollTop = 0;
+    this.body.scrollTop = 0; // 別の建物を開いたときは、いつも先頭から見せる
   }
 
   /**
