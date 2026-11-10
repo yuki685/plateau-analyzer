@@ -1,0 +1,103 @@
+# =====================================================================
+# main ブランチに push（プルリクエストのマージを含む）されたら、ビルドして S3 + CloudFront に公開する。
+#
+# 事前準備（1回だけ）：
+#   infra/cloudformation.yml で AWS 側を作り、その「出力」の値を、GitHub のリポジトリの
+#   Settings → Secrets and variables → Actions → Variables に登録する。
+#     AWS_ROLE_ARN / S3_BUCKET / CLOUDFRONT_DISTRIBUTION_ID
+# =====================================================================
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # GitHub の画面（Actions タブ）から、手動でも実行できるようにする
+
+# 同時に2つのデプロイが走らないようにする（新しいほうを、前のデプロイが終わるまで待たせる）
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # OIDC：AWS のロールを借りるための「一時的な身分証」を GitHub から受け取る
+  contents: read
+
+env:
+  AWS_REGION: ap-northeast-1
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Rust → Wasm（wasm/pkg は Git で管理していないので、ここで毎回作る） ----
+      - name: Rust ツールチェーンを用意する
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust のビルド結果をキャッシュする（2回目以降のビルドを速くする）
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm
+
+      - name: wasm-pack を入れる（ビルド済みのものをダウンロードする）
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.1
+
+      - name: Rust のテスト
+        working-directory: wasm
+        run: cargo test
+
+      - name: Wasm をビルドする
+        working-directory: wasm
+        run: wasm-pack build --target web --release
+
+      # ---- フロントエンド ----
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - name: 型チェックとビルド
+        run: npm run build
+
+      # ---- 公開 ----
+      - name: AWS のロールを借りる（OIDC）
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: S3 にアップロードする
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+        run: |
+          # 1. assets/：ファイル名にハッシュが付いていて、中身が変わると名前も変わるので、1年間キャッシュさせる
+          aws s3 sync dist/assets "s3://$BUCKET/assets" --delete \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # 2. それ以外（Cesium の静的ファイルなど）：名前が変わらないので、キャッシュは1日にする
+          aws s3 sync dist "s3://$BUCKET" --delete \
+            --exclude "assets/*" --exclude "index.html" \
+            --cache-control "public, max-age=86400"
+
+          # 3. .wasm は、Content-Type を必ず application/wasm にする
+          #    （違うと、ブラウザが WebAssembly.instantiateStreaming で速く読み込めない）
+          aws s3 cp dist "s3://$BUCKET" --recursive \
+            --exclude "*" --include "*.wasm" --exclude "assets/*" \
+            --content-type application/wasm --cache-control "public, max-age=86400" --metadata-directive REPLACE
+          aws s3 cp dist/assets "s3://$BUCKET/assets" --recursive \
+            --exclude "*" --include "*.wasm" \
+            --content-type application/wasm --cache-control "public, max-age=31536000, immutable" --metadata-directive REPLACE
+
+          # 4. index.html：毎回、新しいかどうかを確かめさせる（新しい assets/ のファイル名を、すぐに反映するため）
+          aws s3 cp dist/index.html "s3://$BUCKET/index.html" --cache-control "no-cache"
+
+      - name: CloudFront のキャッシュを削除する
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" --paths "/*"
