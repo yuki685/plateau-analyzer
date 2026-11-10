@@ -18,6 +18,7 @@ import './style.css';
 // - flood_depth：Rust の関数。initWasm が完了するまでは呼び出せない
 // ※ wasm/pkg/ は Git 管理外なので、新しい環境では先に wasm-pack build を実行しておく必要がある
 import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
+import { runFloodDepthBenchmark } from './benchmark.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -226,6 +227,13 @@ async function main(): Promise<void> {
   // Wasm の初期化に失敗しても、地図は表示されたままになる（エラーは main().catch で Console に出る）。
   await initWasm();
   setupFloodDepthProbe(viewer);
+
+  // 開発中（npm run dev）だけベンチマークを実行する。
+  // import.meta.env.DEV は Vite が埋め込む値で、本番ビルドでは false になるため、
+  // このブロックは本番用のファイルから丸ごと取り除かれる。
+  if (import.meta.env.DEV) {
+    runFloodDepthBenchmark(1_000_000, WATER_LEVEL_ORTHOMETRIC_M + APPROX_GEOID_HEIGHT_TOKYO_M);
+  }
 }
 
 // main() の中で起きた例外（URL の間違い・通信エラーなど）を握りつぶさず Console に出す
