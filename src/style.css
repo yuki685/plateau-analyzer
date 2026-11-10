@@ -59,3 +59,73 @@ body,
   width: 100%;
   margin-bottom: 8px;
 }
+
+/* 地域の読み込み状況：選択欄の下に小さく表示する */
+.area-status {
+  display: block;
+  margin: -4px 0 8px;
+  opacity: 0.8;
+}
+/* hidden 属性を付けた要素は、display を指定したクラスが付いていても必ず隠す */
+[hidden] {
+  display: none !important;
+}
+
+/* 見出しの文字（地域・表示モードなど） */
+.panel-label {
+  display: block;
+}
+
+/* 自動読み込みのチェックボックス */
+.auto-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+/* 地域の検索欄と、その下に重ねて表示する候補の一覧 */
+.area-search {
+  position: relative;
+  margin-bottom: 8px;
+}
+
+.area-search input[type='search'] {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.area-suggestions {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding: 4px 0;
+  list-style: none;
+  background: #fff;
+  color: #111;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.area-suggestions li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+/* キーボードで選んでいる候補と、マウスを乗せている候補を強調する */
+.area-suggestions li[aria-selected='true'],
+.area-suggestions li:hover {
+  background: #e3f2fd;
+}
+
+.area-suggestions small {
+  color: #666;
+}

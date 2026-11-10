@@ -11,11 +11,29 @@
     <div id="cesiumContainer"></div>
     <!-- 水位パネル：Cesium の画面の上に重ねて表示する（デザインは後で v0 を使って整える） -->
     <div id="floodPanel" class="flood-panel">
-      <label for="areaSelect">地域</label>
-      <!-- 全国の地域の一覧は、データカタログ API から取得して自動で作る -->
-      <select id="areaSelect">
-        <option>地域の一覧を読み込み中…</option>
-      </select>
+      <span class="panel-label">地域</span>
+      <label class="auto-toggle">
+        <input id="autoAreaToggle" type="checkbox" checked />
+        カメラの位置に合わせて自動で読み込む
+      </label>
+      <!-- 地域のあいまい検索。候補の一覧は、データカタログ API から取得した地域をもとに main.ts が作る -->
+      <div class="area-search">
+        <input
+          id="areaSearch"
+          type="search"
+          placeholder="地域一覧を読み込み中…"
+          autocomplete="off"
+          role="combobox"
+          aria-expanded="false"
+          aria-controls="areaSuggestions"
+          disabled
+        />
+        <ul id="areaSuggestions" class="area-suggestions" role="listbox" hidden></ul>
+      </div>
+      <!-- 読み込み済み・読み込み中の地域を表示する -->
+      <small id="areaStatus" class="area-status"></small>
+      <!-- 建物タイルの読み込みの進み具合（読み込み中だけ表示する） -->
+      <small id="loadProgress" class="area-status" hidden></small>
       <label for="floodMode">表示モード</label>
       <select id="floodMode">
         <option value="bathtub">バスタブモデル（水位を自由に設定）</option>

@@ -10,6 +10,8 @@ interface CatalogDataset {
   pref: string; // 都道府県名
   city: string; // 市区町村名
   ward: string | null; // 政令指定都市の区名（それ以外は null）
+  city_code: string; // 市区町村コード（例：13101）
+  ward_code: string | null; // 政令指定都市の区のコード（それ以外は null）
   type_en: string; // データの種類（bldg：建築物、tran：道路 など）
   lod: string; // 詳細度（"1"〜"4"）
   url: string; // 3D Tiles の目次ファイル（tileset.json）の URL
@@ -20,6 +22,7 @@ interface CatalogDataset {
  */
 export interface BuildingArea {
   id: string; // カタログ上の ID（例：13101_bldg_lod1）
+  code: string; // 市区町村コード（政令指定都市は区のコード）。逆ジオコーダの結果と照らし合わせる
   prefecture: string; // 都道府県名（選択肢のグループ分けに使う）
   label: string; // 表示名（例：札幌市 中央区）
   url: string; // tileset.json の URL
@@ -44,6 +47,8 @@ export async function fetchBuildingAreas(): Promise<BuildingArea[]> {
       .filter((dataset) => dataset.type_en === 'bldg' && dataset.lod === '1')
       .map((dataset) => ({
         id: dataset.id,
+        // ID の先頭5桁でもコードはわかるが、ID の後ろに "_no_texture" が付く例外もあるので、専用の項目を使う
+        code: dataset.ward_code ?? dataset.city_code,
         prefecture: dataset.pref,
         label: dataset.ward ? `${dataset.city} ${dataset.ward}` : dataset.city,
         url: dataset.url,
