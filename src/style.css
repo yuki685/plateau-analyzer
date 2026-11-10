@@ -14,3 +14,48 @@ body,
   padding: 0;
   overflow: hidden; /* スクロールバーが出て描画領域がずれるのを防ぐ */
 }
+
+/* 水位パネル：Cesium の描画領域の上に重ねて、画面左上に固定する */
+.flood-panel {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 1; /* Cesium の canvas より手前に表示する */
+  width: min(280px, calc(100vw - 24px)); /* スマホの狭い画面でもはみ出さないようにする */
+  box-sizing: border-box;
+  padding: 12px 16px;
+  background: rgba(20, 24, 32, 0.8);
+  color: #fff;
+  border-radius: 8px;
+  font: 14px/1.6 system-ui, sans-serif;
+}
+
+.flood-panel input[type='range'] {
+  width: 100%;
+}
+
+/* 凡例：色見本と説明を横に並べる */
+.flood-legend {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flood-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.flood-legend span {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+}
+
+/* 表示モードの選択欄をパネルの幅いっぱいに広げる */
+.flood-panel select {
+  width: 100%;
+  margin-bottom: 8px;
+}

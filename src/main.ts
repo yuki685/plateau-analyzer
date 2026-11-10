@@ -6,6 +6,7 @@ import {
   Cartesian3,
   Cartographic,             // 追加：地球中心座標 ⇔ 緯度・経度・高さ の変換
   Cesium3DTileset,
+  Cesium3DTileFeature,      // 追加：3D Tiles の中の「建物1棟」を表すオブジェクト
   CesiumTerrainProvider, // 追加：quantized-mesh 形式の地形を読む係
   ScreenSpaceEventHandler,  // 追加：画面上のクリックなどの操作を受け取る係
   ScreenSpaceEventType,     // 追加：操作の種類（左クリックなど）
@@ -19,6 +20,9 @@ import './style.css';
 // ※ wasm/pkg/ は Git 管理外なので、新しい環境では先に wasm-pack build を実行しておく必要がある
 import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
 import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts';
+import { BuildingRegistry } from './buildingRegistry.ts';
+import { FloodAnalyzer } from './floodAnalyzer.ts';
+import { FloodColorizer } from './floodColorizer.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -115,25 +119,25 @@ async function applyPlateauTerrain(viewer: Viewer): Promise<void> {
 
 /**
  * 【概要】PLATEAU の建築物 3D Tiles を読み込み、シーンに追加する。
+ *         あわせて、読み込まれた建物を追跡する BuildingRegistry を生成する。
  * 【引数】viewer - 追加先の Viewer
  *         url    - 3D Tiles の目次ファイル（tileset.json）の URL
- * 【戻り値】読み込んだ Cesium3DTileset（Promise）
+ * 【戻り値】建物の一覧を管理する BuildingRegistry（Promise）
  */
-async function addPlateauBuildings(viewer: Viewer, url: string): Promise<Cesium3DTileset> {
-  // fromUrl は tileset.json（目次）だけを取得して解析する非同期関数。
-  // 建物の形状データ本体は、この時点ではまだ1つもダウンロードされていない。
+async function addPlateauBuildings(viewer: Viewer, url: string): Promise<BuildingRegistry> {
   const tileset = await Cesium3DTileset.fromUrl(url);
 
-  // scene.primitives は「毎フレーム描画されるもの」の一覧。ここに追加すると描画対象になり、
-  // 以降はカメラの位置に応じて、Cesium が必要なタイルだけを自動で fetch・破棄する。
+  // ★ 監視は primitives.add より「前」に始める。
+  //    追加した瞬間から描画とタイルの読み込みが始まるので、後から監視すると最初のタイルの tileLoad を取り逃す。
+  const registry = new BuildingRegistry(tileset);
+
   viewer.scene.primitives.add(tileset);
 
-  // PLATEAU（国土交通省）のデータであることを画面に明記する。
   viewer.creditDisplay.addStaticCredit(
     new Credit('<a href="https://www.mlit.go.jp/plateau/" target="_blank">PLATEAU（国土交通省）</a>', true),
   );
 
-  return tileset;
+  return registry;
 }
 
 /**
@@ -197,8 +201,161 @@ function setupFloodDepthProbe(viewer: Viewer): void {
 }
 
 /**
+ * 【概要】建物をクリックしたとき、その建物の高さに関する属性と、建物位置の地形の高さを Console に並べて表示する。
+ *         属性 _zmin が「標高」と「楕円体高」のどちらで記録されているかを、実データで確かめるための調査用。
+ * 【引数】viewer - 対象の Viewer
+ * 【戻り値】なし
+ */
+function setupBuildingInspector(viewer: Viewer): void {
+  const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
+
+  handler.setInputAction((click: ScreenSpaceEventHandler.PositionedEvent) => {
+    // scene.pick は、クリック位置に描かれている「物体」を返す（地形ではなく、建物などの描画物）。
+    // 3D Tiles の建物なら Cesium3DTileFeature が返る。それ以外（地面・空など）は無視する。
+    const picked = viewer.scene.pick(click.position);
+    if (!(picked instanceof Cesium3DTileFeature)) return;
+
+    // getProperty で、InfoBox に表示されていた属性を名前で取り出せる
+    const zMin = Number(picked.getProperty('_zmin'));
+    const zMax = Number(picked.getProperty('_zmax'));
+    const lon = Number(picked.getProperty('_x')); // 建物の中心の経度（度）
+    const lat = Number(picked.getProperty('_y')); // 建物の中心の緯度（度）
+
+    // 建物の中心位置で、読み込み済みの地形の高さ（楕円体高）を取得する。
+    // 地形のタイルがまだ読み込まれていない場所では undefined が返る。
+    const terrainEllipsoidalM = viewer.scene.globe.getHeight(Cartographic.fromDegrees(lon, lat));
+    if (terrainEllipsoidalM === undefined) {
+      console.warn('この位置の地形がまだ読み込まれていません。少しズームしてから再度クリックしてください。');
+      return;
+    }
+
+    console.log(
+      `[建物調査] 緯度 ${lat.toFixed(5)}, 経度 ${lon.toFixed(5)}\n` +
+        `  _zmin = ${zMin.toFixed(2)} m / _zmax = ${zMax.toFixed(2)} m（建物の高さ ${(zMax - zMin).toFixed(2)} m）\n` +
+        `  地形の高さ（楕円体高）= ${terrainEllipsoidalM.toFixed(2)} m\n` +
+        `  差（地形 − _zmin）= ${(terrainEllipsoidalM - zMin).toFixed(2)} m` +
+        `  → ≒0 なら _zmin は楕円体高、≒${APPROX_GEOID_HEIGHT_TOKYO_M} なら標高`,
+    );
+
+    // この建物が持っている属性名の一覧。今後、ほかに使えそうな属性（建物の高さ、用途など）を探す手がかりにする
+    console.log('[建物調査] 属性名の一覧:', picked.getPropertyIds());
+
+    // 公式の浸水想定に関する属性だけを取り出し、値とその型（数値か文字列か）を表に並べる。
+    // 浸水想定区域の外にある建物で値がどうなっているか（undefined・空文字・0 など）を確かめるのが目的。
+    const floodPropertyIds = picked.getPropertyIds().filter((id) => id.includes('浸水'));
+    console.table(
+      floodPropertyIds.map((id) => {
+        const value: unknown = picked.getProperty(id);
+        return { 属性名: id, 値: value, 型: typeof value };
+      }),
+    );
+  }, ScreenSpaceEventType.LEFT_CLICK);
+}
+
+// 表示モードの選択肢のうち、バスタブモデルを表す値（それ以外の値は公式シナリオの属性名）
+const BATHTUB_MODE = 'bathtub';
+
+// モードごとの注意書き
+const MODE_NOTES = {
+  bathtub: '※ 水位より低い場所はすべて浸水すると仮定した単純なモデル（バスタブモデル）',
+  official: '※ 行政の浸水想定（シミュレーション）による建物ごとの浸水深。想定区域外の建物は浸水なしとして表示',
+};
+
+/**
+ * 【概要】表示モード・水位スライダー・建物一覧の変化に追従して、浸水深の算出と色付けを実行する。
+ *         - バスタブモード：_zmin と水位から Rust(Wasm) で浸水深を計算する
+ *         - 公式モード　　：建物の属性に記録された想定浸水深を読み出す（計算はしない）
+ * 【引数】registry - 読み込み済み建物の一覧
+ *         memory   - Wasm の線形メモリ
+ * 【戻り値】なし
+ */
+function startFloodAnalysis(registry: BuildingRegistry, memory: WebAssembly.Memory): void {
+  const analyzer = new FloodAnalyzer(memory);
+  const colorizer = new FloodColorizer();
+
+  // index.html の水位パネルの要素を取得する
+  const modeSelect = document.querySelector<HTMLSelectElement>('#floodMode');
+  const officialGroup = document.querySelector<HTMLOptGroupElement>('#officialScenarios');
+  const bathtubControls = document.querySelector<HTMLElement>('#bathtubControls');
+  const slider = document.querySelector<HTMLInputElement>('#waterLevel');
+  const valueLabel = document.querySelector<HTMLElement>('#waterLevelValue');
+  const stats = document.querySelector<HTMLElement>('#floodStats');
+  const modeNote = document.querySelector<HTMLElement>('#modeNote');
+  if (!modeSelect || !officialGroup || !bathtubControls || !slider || !valueLabel || !stats || !modeNote) {
+    console.error('水位パネルの要素が見つかりません。index.html を確認してください。');
+    return;
+  }
+
+  slider.value = String(WATER_LEVEL_ORTHOMETRIC_M);
+
+  // すでに選択肢に追加したシナリオの属性名（同じシナリオを二重に追加しないため）
+  const addedScenarioIds = new Set<string>();
+
+  /**
+   * 【概要】読み込まれた建物の属性名から「…_浸水深」を探し、まだない公式シナリオを選択肢に追加する。
+   * 【戻り値】なし
+   */
+  const addScenarioOptions = (): void => {
+    for (const id of registry.findPropertyIds((propertyId) => propertyId.endsWith('_浸水深'))) {
+      if (addedScenarioIds.has(id)) continue;
+      addedScenarioIds.add(id);
+      // 表示名は末尾の「_浸水深」を取り除いたもの。値には属性名そのものを入れておく
+      officialGroup.append(new Option(id.replace(/_浸水深$/, ''), id));
+    }
+  };
+
+  /**
+   * 【概要】現在のモードと水位で浸水深を求め、建物に色を付けて、パネルの表示を更新する。
+   * 【戻り値】なし
+   */
+  const update = (): void => {
+    // 建物一覧が変わっていたら FloodBuffer を作り直し、色の記録をリセットして、シナリオの選択肢も更新する
+    if (analyzer.sync(registry)) {
+      colorizer.reset(analyzer.buildingCount);
+      addScenarioOptions();
+    }
+
+    const isBathtub = modeSelect.value === BATHTUB_MODE;
+    const waterLevelM = Number(slider.value);
+
+    // モードによって、浸水深の求め方だけを切り替える（色付けと集計は共通）
+    // ※ バスタブモードの depths は Wasm のメモリを直接のぞくビューなので、ここから先ですぐに使い切る
+    const depths = isBathtub
+      ? analyzer.compute(waterLevelM) // _zmin も水位も「標高」なので、変換せずにそのまま渡す
+      : analyzer.readAttributeDepths(modeSelect.value);
+    const { floodedCount } = colorizer.apply(analyzer, depths);
+
+    // パネルの表示を、モードに合わせて切り替える
+    bathtubControls.hidden = !isBathtub;
+    valueLabel.textContent = waterLevelM.toFixed(1);
+    modeNote.textContent = isBathtub ? MODE_NOTES.bathtub : MODE_NOTES.official;
+    stats.textContent =
+      `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
+      `${analyzer.uniqueBuildingCount.toLocaleString()} 棟`;
+  };
+
+  slider.addEventListener('input', update);
+  modeSelect.addEventListener('change', update);
+
+  // 建物一覧が変わったときは、変化が 0.5 秒止まってから更新する（デバウンス）
+  let timerId: number | undefined;
+  registry.addChangeListener(() => {
+    window.clearTimeout(timerId);
+    timerId = window.setTimeout(update, 500);
+  });
+
+  update(); // 初回の表示
+}
+
+/**
  * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込む。
  *         片方の読み込みに失敗しても、もう片方は表示されるようにする。
+ * 【引数】なし
+ * 【戻り値】Promise<void>
+ */
+/**
+ * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込んだあと、
+ *         Wasm を初期化して、クリック調査と浸水解析を開始する。
  * 【引数】なし
  * 【戻り値】Promise<void>
  */
@@ -207,29 +364,31 @@ async function main(): Promise<void> {
   const viewer = createViewer('cesiumContainer');
   setInitialView(viewer);
 
-  // Promise.allSettled は、渡したすべての処理の「成功・失敗」を待ってから結果を返す。
-  // Promise.all と違い、1つが失敗しても他の処理を中断しない。
-  // 地形・建物はどちらも楕円体高で配置されるため、読み込む順番に依存しない。
-  const results = await Promise.allSettled([
+  // 地形と建物は、どちらも絶対的な高さで配置されるため、読み込む順番に依存しない。並行して読み込む。
+  const [terrainResult, buildingsResult] = await Promise.allSettled([
     applyPlateauTerrain(viewer),
     addPlateauBuildings(viewer, PLATEAU_BLDG_URL),
   ]);
+  if (terrainResult.status === 'rejected') {
+    console.error('地形（PLATEAU-Terrain）の読み込みに失敗しました:', terrainResult.reason);
+  }
+  if (buildingsResult.status === 'rejected') {
+    console.error('建物（PLATEAU 3D Tiles）の読み込みに失敗しました:', buildingsResult.reason);
+  }
 
-  // 失敗したものだけを Console に出す（どちらが失敗したかわかるよう名前を添える）
-  const labels = ['地形（PLATEAU-Terrain）', '建物（PLATEAU 3D Tiles）'];
-  results.forEach((result, index) => {
-    if (result.status === 'rejected') {
-      console.error(`${labels[index]} の読み込みに失敗しました:`, result.reason);
-    }
-  });
-
-    // initWasm() は、Wasm の線形メモリ（memory）などを含むオブジェクトを返す。
-  // ゼロコピーで Float64Array のビューを作るには、この memory.buffer が必要になる。
+  // initWasm() は、Wasm の線形メモリ（memory）などを含むオブジェクトを返す
   const wasm = await initWasm();
   setupFloodDepthProbe(viewer);
+  setupBuildingInspector(viewer);
 
-  // 開発中（npm run dev）だけ、ベンチマークと落とし穴の再現を実行する
-  if (import.meta.env.DEV) {
+  // 建物の読み込みに成功したときだけ、浸水解析を開始する
+  if (buildingsResult.status === 'fulfilled') {
+    startFloodAnalysis(buildingsResult.value, wasm.memory);
+  }
+
+  // ベンチマークは毎回動くと重いので、URL に ?bench を付けたときだけ実行する
+  // 例）http://localhost:5173/?bench
+  if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('bench')) {
     runFloodDepthBenchmark(
       1_000_000,
       WATER_LEVEL_ORTHOMETRIC_M + APPROX_GEOID_HEIGHT_TOKYO_M,
