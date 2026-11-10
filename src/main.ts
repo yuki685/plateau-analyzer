@@ -6,6 +6,7 @@ import {
   Cartesian3,
   Cartographic,             // 追加：地球中心座標 ⇔ 緯度・経度・高さ の変換
   Cesium3DTileset,
+  Cesium3DTileFeature,      // 追加：3D Tiles の中の「建物1棟」を表すオブジェクト
   CesiumTerrainProvider, // 追加：quantized-mesh 形式の地形を読む係
   ScreenSpaceEventHandler,  // 追加：画面上のクリックなどの操作を受け取る係
   ScreenSpaceEventType,     // 追加：操作の種類（左クリックなど）
@@ -197,6 +198,48 @@ function setupFloodDepthProbe(viewer: Viewer): void {
 }
 
 /**
+ * 【概要】建物をクリックしたとき、その建物の高さに関する属性と、建物位置の地形の高さを Console に並べて表示する。
+ *         属性 _zmin が「標高」と「楕円体高」のどちらで記録されているかを、実データで確かめるための調査用。
+ * 【引数】viewer - 対象の Viewer
+ * 【戻り値】なし
+ */
+function setupBuildingInspector(viewer: Viewer): void {
+  const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
+
+  handler.setInputAction((click: ScreenSpaceEventHandler.PositionedEvent) => {
+    // scene.pick は、クリック位置に描かれている「物体」を返す（地形ではなく、建物などの描画物）。
+    // 3D Tiles の建物なら Cesium3DTileFeature が返る。それ以外（地面・空など）は無視する。
+    const picked = viewer.scene.pick(click.position);
+    if (!(picked instanceof Cesium3DTileFeature)) return;
+
+    // getProperty で、InfoBox に表示されていた属性を名前で取り出せる
+    const zMin = Number(picked.getProperty('_zmin'));
+    const zMax = Number(picked.getProperty('_zmax'));
+    const lon = Number(picked.getProperty('_x')); // 建物の中心の経度（度）
+    const lat = Number(picked.getProperty('_y')); // 建物の中心の緯度（度）
+
+    // 建物の中心位置で、読み込み済みの地形の高さ（楕円体高）を取得する。
+    // 地形のタイルがまだ読み込まれていない場所では undefined が返る。
+    const terrainEllipsoidalM = viewer.scene.globe.getHeight(Cartographic.fromDegrees(lon, lat));
+    if (terrainEllipsoidalM === undefined) {
+      console.warn('この位置の地形がまだ読み込まれていません。少しズームしてから再度クリックしてください。');
+      return;
+    }
+
+    console.log(
+      `[建物調査] 緯度 ${lat.toFixed(5)}, 経度 ${lon.toFixed(5)}\n` +
+        `  _zmin = ${zMin.toFixed(2)} m / _zmax = ${zMax.toFixed(2)} m（建物の高さ ${(zMax - zMin).toFixed(2)} m）\n` +
+        `  地形の高さ（楕円体高）= ${terrainEllipsoidalM.toFixed(2)} m\n` +
+        `  差（地形 − _zmin）= ${(terrainEllipsoidalM - zMin).toFixed(2)} m` +
+        `  → ≒0 なら _zmin は楕円体高、≒${APPROX_GEOID_HEIGHT_TOKYO_M} なら標高`,
+    );
+
+    // この建物が持っている属性名の一覧。今後、ほかに使えそうな属性（建物の高さ、用途など）を探す手がかりにする
+    console.log('[建物調査] 属性名の一覧:', picked.getPropertyIds());
+  }, ScreenSpaceEventType.LEFT_CLICK);
+}
+
+/**
  * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込む。
  *         片方の読み込みに失敗しても、もう片方は表示されるようにする。
  * 【引数】なし
@@ -227,6 +270,7 @@ async function main(): Promise<void> {
   // ゼロコピーで Float64Array のビューを作るには、この memory.buffer が必要になる。
   const wasm = await initWasm();
   setupFloodDepthProbe(viewer);
+  setupBuildingInspector(viewer);
 
   // 開発中（npm run dev）だけ、ベンチマークと落とし穴の再現を実行する
   if (import.meta.env.DEV) {
