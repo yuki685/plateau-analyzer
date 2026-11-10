@@ -9,6 +9,21 @@ import type { Cesium3DTile, Cesium3DTileFeature, Cesium3DTileset } from 'cesium'
  *         破棄されたタイルの建物（feature）を使い続けると、すでに解放されたオブジェクトを触ることになるため、
  *         tileUnload で必ず一覧から外す。タイルセットごと破棄するときは、先に removeTileset を呼ぶこと。
  */
+/**
+ * 【概要】建物（feature）が、まだ使える状態かどうかを調べる。
+ *         タイルが破棄されると、その中の建物の中身（content）も破棄され、属性や色を触るとエラーになる
+ *         （Cesium の内部で「undefined の featureTables を読もうとした」エラーになる）。
+ *         描画の途中でこのエラーが出ると、Cesium は描画を止めてしまうので、建物を持ち続ける処理は、使う前にこれで確かめる。
+ * 【引数】feature - 調べる建物
+ * 【戻り値】使えるなら true、タイルが破棄されていれば false
+ */
+export function isFeatureAlive(feature: Cesium3DTileFeature): boolean {
+  // content（建物が入っているタイルの中身）は、Cesium の実行時には存在するが、型定義では非公開（@private）扱いで載っていない。
+  // そのため、必要な形（isDestroyed を持つ）だけを型として書いて読み取る
+  const content = (feature as unknown as { content?: { isDestroyed(): boolean } }).content;
+  return content !== undefined && !content.isDestroyed();
+}
+
 export class BuildingRegistry {
   // タイル → そのタイルに含まれる建物（feature）の一覧
   private readonly featuresByTile = new Map<Cesium3DTile, Cesium3DTileFeature[]>();

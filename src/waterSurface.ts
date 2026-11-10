@@ -9,6 +9,7 @@ import {
   type Viewer,
 } from 'cesium';
 import type { FloodAnalyzer } from './floodAnalyzer.ts';
+import { isFeatureAlive } from './buildingRegistry.ts';
 
 // ジオイド高の推定に使う建物の範囲（画面中央からの緯度・経度の差、度）。0.02 度 ≒ 約 2km
 const SAMPLE_RADIUS_DEG = 0.02;
@@ -118,6 +119,8 @@ export class WaterSurface {
     const count = this.analyzer.buildingCount;
     for (let i = 0; i < count && differences.length < SAMPLE_LIMIT; i++) {
       const feature = this.analyzer.getFeature(i);
+      // カメラの移動直後は、破棄されたタイルの建物が、まだ一覧に残っていることがある（一覧の更新は少し後）
+      if (!isFeatureAlive(feature)) continue;
       const lon = Number(feature.getProperty('_x'));
       const lat = Number(feature.getProperty('_y'));
       if (Math.abs(lon - center.lon) > SAMPLE_RADIUS_DEG || Math.abs(lat - center.lat) > SAMPLE_RADIUS_DEG) {

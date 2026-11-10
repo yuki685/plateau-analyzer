@@ -14,6 +14,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: PLATEAU Analyzer - static hosting (S3 + CloudFront) and GitHub Actions deploy role
 
 Parameters:
+  # ※ スタックの「更新」では、前回の値が引き継がれ、この Default は使われない。値を変えるときは、更新の画面で書き換える
   GitHubRepository:
     Type: String
     Default: yuki685@181621325/plateau-analyzer@1452652449
