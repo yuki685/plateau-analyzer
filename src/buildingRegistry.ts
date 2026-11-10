@@ -11,6 +11,8 @@ import type { Cesium3DTile, Cesium3DTileFeature, Cesium3DTileset } from 'cesium'
 export class BuildingRegistry {
   // タイル → そのタイルに含まれる建物（feature）の一覧
   private readonly featuresByTile = new Map<Cesium3DTile, Cesium3DTileFeature[]>();
+ // 監視しているタイルセット（スタイル式を設定するために外から参照する）
+  readonly tileset: Cesium3DTileset;
   // 一覧が変わるたびに増える番号。利用側は「前回から変わったか」をこの番号で判定する
   private version = 0;
   private readonly listeners: Array<() => void> = [];
@@ -21,6 +23,7 @@ export class BuildingRegistry {
    * 【引数】tileset - 監視する 3D Tiles のタイルセット
    */
   constructor(tileset: Cesium3DTileset) {
+    this.tileset = tileset;
     tileset.tileLoad.addEventListener((tile: Cesium3DTile) => this.handleTileLoad(tile));
     tileset.tileUnload.addEventListener((tile: Cesium3DTile) => this.handleTileUnload(tile));
   }
