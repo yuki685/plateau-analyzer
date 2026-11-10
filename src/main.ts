@@ -429,10 +429,26 @@ const BATHTUB_MODE = 'bathtub'; // バスタブモデル（Rust で計算）
 const BATHTUB_STYLE_MODE = 'bathtub-style'; // バスタブモデル（Cesium のスタイル式で色付け・比較用）
 
 // モードごとの注意書き
-const MODE_NOTES = {
-  bathtub: '※ 水位より低い場所はすべて浸水すると仮定した単純なモデル（バスタブモデル）',
-  bathtubStyle: '※ 色付けを Cesium のスタイル式で行う比較用モード（計算内容はバスタブモデルと同じ）',
-  official: '※ 行政の浸水想定（シミュレーション）による建物ごとの浸水深。想定区域外の建物は浸水なしとして表示',
+const MODE_NOTES: Record<'bathtub' | 'bathtubStyle' | 'official', { short: string; detail: string }> = {
+  // short：パネルに常に表示する短い説明 / detail：ⓘ ボタンのツールチップに表示する詳しい説明
+  bathtub: {
+    short: '※ 単純なモデル（バスタブモデル）',
+    detail:
+      '水位より低い場所は、すべて浸水すると仮定した単純なモデルです。' +
+      '堤防や水の流れは考慮しないため、実際の想定より広く浸水します。',
+  },
+  bathtubStyle: {
+    short: '※ 開発者向けの速度比較用モード',
+    detail:
+      '計算内容はバスタブモデルと同じですが、色付けを Rust ではなく Cesium のスタイル式で行います。' +
+      '処理時間は Console（Verbose）の [性能比較] に表示されます。',
+  },
+  official: {
+    short: '※ 行政の浸水想定による浸水深',
+    detail:
+      '行政の浸水想定（シミュレーション）による、建物ごとの想定浸水深です。' +
+      '想定区域の外にある建物は、浸水なしとして表示します。',
+  },
 };
 
 /**
@@ -485,7 +501,11 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
   const valueLabel = document.querySelector<HTMLElement>('#waterLevelValue');
   const stats = document.querySelector<HTMLElement>('#floodStats');
   const modeNote = document.querySelector<HTMLElement>('#modeNote');
-  if (!modeSelect || !officialGroup || !bathtubControls || !slider || !valueLabel || !stats || !modeNote) {
+  const modeNoteTooltip = document.querySelector<HTMLElement>('#modeNoteTooltip');
+  if (
+    !modeSelect || !officialGroup || !bathtubControls || !slider || !valueLabel || !stats ||
+    !modeNote || !modeNoteTooltip
+  ) {
     console.error('水位パネルの要素が見つかりません。index.html を確認してください。');
     return;
   }
@@ -562,7 +582,14 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
         for (const tileset of registry.tilesets) {
           tileset.style = undefined;
         }
-        colorizer.reset(analyzer.buildingCount);
+        // スタイルを外すと、Cesium は「次のフレーム」の更新で全建物の色を白に戻す。
+        // その前に色を設定しても上書きされてしまうため、次のフレームの描画が終わってから、
+        // 色の記録をリセットして全棟を塗り直す
+        const removeListener = viewer.scene.postRender.addEventListener(() => {
+          removeListener();
+          colorizer.reset(analyzer.buildingCount);
+          update();
+        });
       }
       previousMode = mode;
     }
@@ -593,10 +620,12 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
     bathtubControls.hidden = !isBathtub;
     valueLabel.textContent = waterLevelM.toFixed(1);
     stats.textContent = statsText;
-    modeNote.textContent =
+    const note =
       mode === BATHTUB_MODE ? MODE_NOTES.bathtub
       : mode === BATHTUB_STYLE_MODE ? MODE_NOTES.bathtubStyle
       : MODE_NOTES.official;
+    modeNote.textContent = note.short;
+    modeNoteTooltip.textContent = note.detail;
 
     inputMs = performance.now() - start;
     measuredMode = mode === BATHTUB_MODE ? 'Rust方式' : mode === BATHTUB_STYLE_MODE ? 'スタイル式' : '公式';
@@ -613,6 +642,26 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
   });
 
   update();
+}
+
+/**
+ * 【概要】ⓘ ボタンとツールチップを結びつける。
+ *         PC では、マウスを乗せる・キーボードでフォーカスすると表示される（CSS の :hover / :focus-visible）。
+ *         スマホでは :hover が使えないため、タップで開閉できるようにする（data-open 属性を付け外しする）。
+ * 【引数】button - ⓘ ボタン
+ * 【戻り値】なし
+ */
+function setupTooltip(button: HTMLButtonElement): void {
+  const container = button.parentElement;
+  if (!container) return;
+
+  button.addEventListener('click', () => {
+    container.toggleAttribute('data-open');
+  });
+  // ボタンからフォーカスが外れたら閉じる（ツールチップの外をタップしたときなど）
+  button.addEventListener('blur', () => {
+    container.removeAttribute('data-open');
+  });
 }
 
 /**
@@ -634,6 +683,8 @@ async function main(): Promise<void> {
   // 建物の一覧は、地域を切り替えても同じものを使い続ける（タイルセットの追加・削除だけを知らせる）
   const registry = new BuildingRegistry();
   setupLoadProgress(registry);
+  const modeNoteInfo = document.querySelector<HTMLButtonElement>('#modeNoteInfo');
+  if (modeNoteInfo) setupTooltip(modeNoteInfo);
 
   // 地形とデータカタログは互いに依存しないので、並行して読み込む
   const [terrainResult, catalogResult] = await Promise.allSettled([
