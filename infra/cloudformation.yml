@@ -16,8 +16,10 @@ Description: PLATEAU Analyzer - static hosting (S3 + CloudFront) and GitHub Acti
 Parameters:
   GitHubRepository:
     Type: String
-    Default: yuki685/plateau-analyzer
-    Description: デプロイを許可する GitHub リポジトリ（オーナー名/リポジトリ名）
+    Default: yuki685@181621325/plateau-analyzer@1452652449
+    Description: >-
+      デプロイを許可する GitHub リポジトリ。GitHub から届く sub の形式「オーナー名@オーナーID/リポジトリ名@リポジトリID」で書く
+      （ID は変わらない番号なので、同じ名前のリポジトリを別の人が作り直しても、ロールを借りられない）
   GitHubBranch:
     Type: String
     Default: main
@@ -147,6 +149,9 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # GitHub から届く「どこからのアクセスか」の値（sub）。今の GitHub は、名前に ID を付けた形式で送ってくる
+                # 例：repo:yuki685@181621325/plateau-analyzer@1452652449:ref:refs/heads/main
+                # （CloudTrail のイベント履歴の AssumeRoleWithWebIdentity → userIdentity.userName で確認できる）
                 token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubRepository}:ref:refs/heads/${GitHubBranch}'
       # 借りたときにできること：このバケットへの読み書きと、この CloudFront のキャッシュ削除だけ（最小限の権限）
       Policies:
