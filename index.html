@@ -48,13 +48,19 @@
           想定水位（標高）<strong><span id="waterLevelValue">-</span> m</strong>
         </label>
         <input id="waterLevel" type="range" min="0" max="30" step="0.1" />
+        <!-- 水面を 3D の半透明の面として表示する（水位より低い地面が水に沈んで見える） -->
+        <label class="auto-toggle">
+          <input id="waterSurfaceToggle" type="checkbox" checked />
+          水面を 3D で表示する
+        </label>
+        <small id="waterSurfaceInfo" class="area-status"></small>
       </div>
 
       <div id="floodStats">計算中…</div>
       <ul class="flood-legend">
-        <li><span style="background: #9ecae1"></span>0.5 m 未満</li>
-        <li><span style="background: #4292c6"></span>0.5〜3 m</li>
-        <li><span style="background: #08306b"></span>3 m 以上</li>
+        <li><span style="background: #fcae91"></span>0.5 m 未満</li>
+        <li><span style="background: #fb6a4a"></span>0.5〜3 m</li>
+        <li><span style="background: #a50f15"></span>3 m 以上</li>
       </ul>
       <!-- 表示モードの説明：短い説明を常に表示し、詳しい説明は ⓘ のツールチップで表示する -->
       <div class="mode-note">

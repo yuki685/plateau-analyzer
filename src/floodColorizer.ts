@@ -5,9 +5,9 @@ import type { FloodAnalyzer } from './floodAnalyzer.ts';
 // feature.color は建物の元の色に「掛け合わせ」で適用されるため、白を指定すると元の色のままになる。
 const LEVEL_COLORS: readonly Color[] = [
   Color.WHITE, // 0: 浸水なし（元の色のまま）
-  Color.fromCssColorString('#9ecae1'), // 1: 0.5m 未満（床下浸水の目安）
-  Color.fromCssColorString('#4292c6'), // 2: 0.5〜3m（床上浸水〜1階が水没する目安）
-  Color.fromCssColorString('#08306b'), // 3: 3m 以上（2階以上に達する目安）
+  Color.fromCssColorString('#fcae91'), // 1: 0.5m 未満（床下浸水の目安）
+  Color.fromCssColorString('#fb6a4a'), // 2: 0.5〜3m（床上浸水〜1階が水没する目安）
+  Color.fromCssColorString('#a50f15'), // 3: 3m 以上（2階以上に達する目安）
 ];
 
 /**
