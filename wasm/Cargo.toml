@@ -1,0 +1,19 @@
+[package]
+# JS 側からは、この名前のファイル（plateau_analyzer.js など）として import する
+name = "plateau_analyzer"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+# cdylib : Wasm バイナリ（.wasm）を出力するために必須
+# rlib   : cargo test で Rust 側の単体テストを動かすために併記する
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2.130"
+
+[profile.release]
+# Wasm はファイルサイズ ＝ ダウンロード時間。スマホ回線を考えてサイズ寄りに最適化する
+opt-level = "s"
+# クレートをまたいだ最適化で、使われないコードを削ってさらに小さくする
+lto = true
