@@ -4,12 +4,20 @@ import {
   UrlTemplateImageryProvider,
   Credit,
   Cartesian3,
+  Cartographic,             // 追加：地球中心座標 ⇔ 緯度・経度・高さ の変換
   Cesium3DTileset,
   CesiumTerrainProvider, // 追加：quantized-mesh 形式の地形を読む係
+  ScreenSpaceEventHandler,  // 追加：画面上のクリックなどの操作を受け取る係
+  ScreenSpaceEventType,     // 追加：操作の種類（左クリックなど）
   Math as CesiumMath, // JS 標準の Math と名前がぶつかるので別名で読み込む
 } from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css'; // Cesium の UI（ボタン・出典表示など）の見た目
 import './style.css';
+// wasm-pack が生成した「糊コード」を読み込む。
+// - default export（initWasm）：.wasm ファイルを fetch してインスタンス化する初期化関数
+// - flood_depth：Rust の関数。initWasm が完了するまでは呼び出せない
+// ※ wasm/pkg/ は Git 管理外なので、新しい環境では先に wasm-pack build を実行しておく必要がある
+import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -30,6 +38,15 @@ const PLATEAU_BLDG_URL =
 // 出典表示「PLATEAU | Mapterhorn | 国土地理院」は layer.json に含まれ、Cesium が自動で表示する。
 // 試験運用サービスのため、提供期間は保証されていない。
 const PLATEAU_TERRAIN_URL = 'https://tile.plateauview.mlit.go.jp/terrain';
+
+// 東京駅周辺のジオイド高（楕円体からジオイドまでの高さ, m）。
+// 本来は地点ごとに異なる値だが、動作確認用に千代田区付近の近似値を固定で使う。
+// 正確な値は国土地理院のジオイドモデルから地点ごとに求める必要がある（今後の課題）。
+const APPROX_GEOID_HEIGHT_TOKYO_M = 36.7;
+
+// 想定水位（標高, m）。ハザードマップなどの水位は「標高（平均海面からの高さ）」で表される。
+const WATER_LEVEL_ORTHOMETRIC_M = 5.0;
+
 /**
  * 【概要】Cesium が実行時に fetch する静的ファイル（Workers / Assets など）の置き場所を設定する。
  *         Viewer を生成するより「前」に呼ぶ必要がある。
@@ -136,6 +153,49 @@ function setInitialView(viewer: Viewer): void {
 }
 
 /**
+ * 【概要】地図上の左クリック地点について、想定水位での浸水深を Rust(Wasm) で計算し、Console に表示する。
+ *         initWasm() の完了後に呼ぶこと（完了前に flood_depth を呼ぶとエラーになる）。
+ * 【引数】viewer - 対象の Viewer
+ * 【戻り値】なし
+ */
+function setupFloodDepthProbe(viewer: Viewer): void {
+  // canvas（Cesium の描画領域）上のマウス・タッチ操作を受け取るハンドラ
+  const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
+
+  handler.setInputAction((click: ScreenSpaceEventHandler.PositionedEvent) => {
+    // クリックした画面座標から、カメラを起点に地球へ向かう「光線（Ray）」を作る
+    const ray = viewer.camera.getPickRay(click.position);
+    if (!ray) return;
+
+    // 光線が「地形」とぶつかる点を求める。
+    // scene.pickPosition だと建物の屋上の点が返ることがあるため、
+    // 地面の高さが欲しい今回は globe.pick（地形だけを対象にする）を使う。
+    const groundPosition = viewer.scene.globe.pick(ray, viewer.scene);
+    if (!groundPosition) return; // 宇宙など、地面以外をクリックした場合
+
+    // 地球中心座標（Cartesian3）→ 緯度・経度（ラジアン）・高さ（楕円体高, m）に変換
+    const cartographic = Cartographic.fromCartesian(groundPosition);
+    const groundHeightM = cartographic.height;
+
+    // 【高さの基準をそろえる】標高で表された水位を、楕円体高に変換してから Rust に渡す。
+    // Rust 側（flood_depth）は「すべて楕円体高」という仕様なので、この変換は JS の責任。
+    const waterLevelEllipsoidalM = WATER_LEVEL_ORTHOMETRIC_M + APPROX_GEOID_HEIGHT_TOKYO_M;
+
+    // ★ ここで JS → Wasm(Rust) を呼び出す。
+    // number（JS）と f64（Rust）は同じ 64bit 浮動小数点なので、コピーも変換もなく値が渡る。
+    const depthM = flood_depth(groundHeightM, waterLevelEllipsoidalM);
+
+    console.log(
+      `緯度 ${CesiumMath.toDegrees(cartographic.latitude).toFixed(5)}, ` +
+        `経度 ${CesiumMath.toDegrees(cartographic.longitude).toFixed(5)} | ` +
+        `地面（楕円体高）${groundHeightM.toFixed(2)} m | ` +
+        `地面（標高・概算）${(groundHeightM - APPROX_GEOID_HEIGHT_TOKYO_M).toFixed(2)} m | ` +
+        `想定水位（標高）${WATER_LEVEL_ORTHOMETRIC_M} m → 浸水深 ${depthM.toFixed(2)} m`,
+    );
+  }, ScreenSpaceEventType.LEFT_CLICK);
+}
+
+/**
  * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込む。
  *         片方の読み込みに失敗しても、もう片方は表示されるようにする。
  * 【引数】なし
@@ -161,6 +221,11 @@ async function main(): Promise<void> {
       console.error(`${labels[index]} の読み込みに失敗しました:`, result.reason);
     }
   });
+
+  // 地図（地形・建物）の表示を優先し、その後に Wasm を初期化する。
+  // Wasm の初期化に失敗しても、地図は表示されたままになる（エラーは main().catch で Console に出る）。
+  await initWasm();
+  setupFloodDepthProbe(viewer);
 }
 
 // main() の中で起きた例外（URL の間違い・通信エラーなど）を握りつぶさず Console に出す
