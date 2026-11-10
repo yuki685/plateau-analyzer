@@ -715,9 +715,8 @@ body,
   padding: 14px 16px 16px;
   color: var(--text);
   font: 13px/1.6 var(--font);
-  background: linear-gradient(160deg, var(--glass-highlight), transparent 40%), var(--glass-bg);
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  /* 透過なし（明るい地図の上でも文字が沈まないように、不透明の濃い色にする） */
+  background: #121826;
   border: 1px solid var(--glass-border);
   border-radius: var(--radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);

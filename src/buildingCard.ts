@@ -8,6 +8,7 @@ import {
   type Viewer,
 } from 'cesium';
 import { classifyDepth } from './floodColorizer.ts';
+import { isFeatureAlive } from './buildingRegistry.ts';
 
 /** 【概要】カードに表示する、選んだ建物の浸水深と、その説明（どのモード・水位での値か） */
 export interface DepthInfo {
@@ -140,6 +141,13 @@ export class BuildingCard {
         this.close();
       }
     }, ScreenSpaceEventType.LEFT_CLICK);
+
+    // 選んだ建物のタイルが破棄されたら（カメラを動かして画面外に出た、地域を切り替えた、など）、カードを閉じる。
+    // 破棄された建物を輪郭表示（highlight.selected）に残したままだと、Cesium の描画の途中でエラーになり、描画が止まる。
+    // そのため、毎フレームの描画の前（preUpdate）に確かめる。
+    viewer.scene.preUpdate.addEventListener(() => {
+      if (this.feature && !isFeatureAlive(this.feature)) this.close();
+    });
 
     get('buildingCardClose').addEventListener('click', () => this.close());
     document.addEventListener('keydown', (event) => {
