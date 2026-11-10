@@ -1,0 +1,180 @@
+# =====================================================================
+# PLATEAU Analyzer の配信環境（S3 + CloudFront）と、GitHub Actions からデプロイするための権限を作る。
+#
+# 【作られるもの】
+#   1. S3 バケット        … ビルドしたファイルの置き場所。公開せず、CloudFront からだけ読めるようにする
+#   2. CloudFront         … 世界中への配信と HTTPS を担当する（URL は https://xxxx.cloudfront.net）
+#   3. IAM ロール         … GitHub Actions が一時的に借りる権限（S3 への書き込みと、キャッシュの削除だけ）
+#   4. OIDC プロバイダー  … 「GitHub Actions からのアクセスだ」と AWS が確かめるための登録（アカウントに1つだけ）
+#
+# 【使い方】AWS コンソール → CloudFormation → スタックの作成 → このファイルをアップロード
+#           リージョンは東京（ap-northeast-1）を選ぶ。
+# =====================================================================
+AWSTemplateFormatVersion: '2010-09-09'
+Description: PLATEAU Analyzer - static hosting (S3 + CloudFront) and GitHub Actions deploy role
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: yuki685/plateau-analyzer
+    Description: デプロイを許可する GitHub リポジトリ（オーナー名/リポジトリ名）
+  GitHubBranch:
+    Type: String
+    Default: main
+    Description: デプロイを許可するブランチ（このブランチからの GitHub Actions だけが、ロールを借りられる）
+  CreateGitHubOidcProvider:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+    Description: >-
+      GitHub の OIDC プロバイダーを作るかどうか。アカウントに1つしか作れないため、
+      IAM → ID プロバイダー に token.actions.githubusercontent.com がすでにある場合は false にする
+  PriceClass:
+    Type: String
+    AllowedValues: [PriceClass_100, PriceClass_200, PriceClass_All]
+    Default: PriceClass_200
+    Description: >-
+      配信に使う拠点の範囲。PriceClass_200 は日本を含み、PriceClass_All より安い
+      （PriceClass_100 は北米・欧州だけなので、日本からのアクセスが遅くなる）
+
+Conditions:
+  ShouldCreateOidcProvider: !Equals [!Ref CreateGitHubOidcProvider, 'true']
+
+Resources:
+  # ---------------------------------------------------------------
+  # 1. S3 バケット（非公開）
+  # ---------------------------------------------------------------
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      # バケット名は指定しない（世界中で重ならない名前を、CloudFormation が自動で付ける）
+      PublicAccessBlockConfiguration: # インターネットからの直接の読み取りを、すべて禁止する
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced # ACL（古い権限の仕組み）を使わない
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # CloudFront だけが、このバケットのファイルを読めるようにする
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${SiteBucket.Arn}/*'
+            Condition:
+              StringEquals: # 自分の CloudFront からのアクセスに限る（ほかの人の CloudFront からは読めない）
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+  # ---------------------------------------------------------------
+  # 2. CloudFront
+  # ---------------------------------------------------------------
+  # OAC（Origin Access Control）：CloudFront が S3 に「署名付き」でアクセスするための設定
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: PLATEAU Analyzer
+        DefaultRootObject: index.html # https://xxxx.cloudfront.net/ を開いたときに返すファイル
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: !Ref PriceClass
+        Origins:
+          - Id: SiteBucketOrigin
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: '' # 古い方式（OAI）は使わない
+        DefaultCacheBehavior:
+          TargetOriginId: SiteBucketOrigin
+          ViewerProtocolPolicy: redirect-to-https # http で来たら https に転送する
+          AllowedMethods: [GET, HEAD]
+          Compress: true # JavaScript・CSS などを gzip / brotli で圧縮して送る
+          # AWS が用意している設定（マネージドポリシー）を ID で指定する
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # CachingOptimized（S3 に付けた Cache-Control に従ってキャッシュする）
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # SecurityHeadersPolicy（セキュリティ関連のヘッダーを付ける）
+
+  # ---------------------------------------------------------------
+  # 3・4. GitHub Actions からデプロイするための権限
+  # ---------------------------------------------------------------
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: ShouldCreateOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList: [6938fd4d98bab03faadb97b34396831e3780aea1]
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: GitHub Actions deploys PLATEAU Analyzer to S3 and invalidates CloudFront
+      MaxSessionDuration: 3600
+      # 誰がこのロールを借りられるか：指定したリポジトリ・ブランチの GitHub Actions だけ
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - ShouldCreateOidcProvider
+                - !Ref GitHubOidcProvider
+                - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubRepository}:ref:refs/heads/${GitHubBranch}'
+      # 借りたときにできること：このバケットへの読み書きと、この CloudFront のキャッシュ削除だけ（最小限の権限）
+      Policies:
+        - PolicyName: deploy-site
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt SiteBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub '${SiteBucket.Arn}/*'
+              - Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+# 作成後に「出力」タブに表示される値。GitHub の設定（リポジトリの Variables）に登録して使う
+Outputs:
+  SiteUrl:
+    Description: 公開 URL
+    Value: !Sub 'https://${Distribution.DomainName}'
+  BucketName:
+    Description: GitHub の Variables に S3_BUCKET として登録する
+    Value: !Ref SiteBucket
+  DistributionId:
+    Description: GitHub の Variables に CLOUDFRONT_DISTRIBUTION_ID として登録する
+    Value: !Ref Distribution
+  DeployRoleArn:
+    Description: GitHub の Variables に AWS_ROLE_ARN として登録する
+    Value: !GetAtt DeployRole.Arn
