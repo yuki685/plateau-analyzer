@@ -129,3 +129,50 @@ body,
 .area-suggestions small {
   color: #666;
 }
+
+/* 表示モードの説明：短い説明と ⓘ ボタンを横に並べ、詳しい説明はツールチップで重ねて表示する */
+.mode-note {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.info-button {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 50%;
+  background: none;
+  color: #fff;
+  font: italic bold 11px/1 serif;
+  cursor: help;
+}
+
+.tooltip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px); /* 説明の上に表示する（パネルの下端からはみ出さないように） */
+  z-index: 3;
+  padding: 8px 10px;
+  background: #fff;
+  color: #111;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s;
+}
+
+/* PC：マウスを乗せる・キーボードでフォーカスする / スマホ：タップで data-open が付く → 表示する */
+.info-button:hover + .tooltip,
+.info-button:focus-visible + .tooltip,
+.mode-note[data-open] .tooltip {
+  opacity: 1;
+  visibility: visible;
+}

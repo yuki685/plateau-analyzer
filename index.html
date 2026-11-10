@@ -37,7 +37,7 @@
       <label for="floodMode">表示モード</label>
       <select id="floodMode">
         <option value="bathtub">バスタブモデル（水位を自由に設定）</option>
-        <option value="bathtub-style">バスタブモデル（Cesium スタイル式・比較用）</option>
+        <option value="bathtub-style">【開発者向け】速度比較：Cesium スタイル式で色付け</option>
         <!-- 公式の想定浸水深のシナリオは、読み込まれた建物の属性から自動で追加する -->
         <optgroup id="officialScenarios" label="公式の想定浸水深（PLATEAU 建物属性）"></optgroup>
       </select>
@@ -56,7 +56,20 @@
         <li><span style="background: #4292c6"></span>0.5〜3 m</li>
         <li><span style="background: #08306b"></span>3 m 以上</li>
       </ul>
-      <small id="modeNote"></small>
+      <!-- 表示モードの説明：短い説明を常に表示し、詳しい説明は ⓘ のツールチップで表示する -->
+      <div class="mode-note">
+        <small id="modeNote"></small>
+        <button
+          id="modeNoteInfo"
+          type="button"
+          class="info-button"
+          aria-label="表示モードの詳しい説明"
+          aria-describedby="modeNoteTooltip"
+        >
+          i
+        </button>
+        <span id="modeNoteTooltip" class="tooltip" role="tooltip"></span>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
