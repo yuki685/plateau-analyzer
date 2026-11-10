@@ -20,6 +20,8 @@ import './style.css';
 // ※ wasm/pkg/ は Git 管理外なので、新しい環境では先に wasm-pack build を実行しておく必要がある
 import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
 import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts';
+import { BuildingRegistry } from './buildingRegistry.ts';
+import { FloodAnalyzer } from './floodAnalyzer.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -116,25 +118,25 @@ async function applyPlateauTerrain(viewer: Viewer): Promise<void> {
 
 /**
  * 【概要】PLATEAU の建築物 3D Tiles を読み込み、シーンに追加する。
+ *         あわせて、読み込まれた建物を追跡する BuildingRegistry を生成する。
  * 【引数】viewer - 追加先の Viewer
  *         url    - 3D Tiles の目次ファイル（tileset.json）の URL
- * 【戻り値】読み込んだ Cesium3DTileset（Promise）
+ * 【戻り値】建物の一覧を管理する BuildingRegistry（Promise）
  */
-async function addPlateauBuildings(viewer: Viewer, url: string): Promise<Cesium3DTileset> {
-  // fromUrl は tileset.json（目次）だけを取得して解析する非同期関数。
-  // 建物の形状データ本体は、この時点ではまだ1つもダウンロードされていない。
+async function addPlateauBuildings(viewer: Viewer, url: string): Promise<BuildingRegistry> {
   const tileset = await Cesium3DTileset.fromUrl(url);
 
-  // scene.primitives は「毎フレーム描画されるもの」の一覧。ここに追加すると描画対象になり、
-  // 以降はカメラの位置に応じて、Cesium が必要なタイルだけを自動で fetch・破棄する。
+  // ★ 監視は primitives.add より「前」に始める。
+  //    追加した瞬間から描画とタイルの読み込みが始まるので、後から監視すると最初のタイルの tileLoad を取り逃す。
+  const registry = new BuildingRegistry(tileset);
+
   viewer.scene.primitives.add(tileset);
 
-  // PLATEAU（国土交通省）のデータであることを画面に明記する。
   viewer.creditDisplay.addStaticCredit(
     new Credit('<a href="https://www.mlit.go.jp/plateau/" target="_blank">PLATEAU（国土交通省）</a>', true),
   );
 
-  return tileset;
+  return registry;
 }
 
 /**
@@ -240,8 +242,55 @@ function setupBuildingInspector(viewer: Viewer): void {
 }
 
 /**
+ * 【概要】建物一覧の変化に追従して、浸水解析を自動で実行する。
+ *         一覧の変化が 0.5 秒止まったら（デバウンス）、FloodBuffer を同期して浸水する棟数を数える。
+ * 【引数】registry - 読み込み済み建物の一覧
+ *         memory   - Wasm の線形メモリ
+ * 【戻り値】なし
+ */
+function startFloodAnalysis(registry: BuildingRegistry, memory: WebAssembly.Memory): void {
+  const analyzer = new FloodAnalyzer(memory);
+  let timerId: number | undefined;
+
+  const runAnalysis = (): void => {
+    const syncStart = performance.now();
+    analyzer.sync(registry);
+    const computeStart = performance.now();
+
+    // _zmin も水位も「標高」なので、変換せずにそのまま渡す
+    const depths = analyzer.compute(WATER_LEVEL_ORTHOMETRIC_M);
+    let floodedCount = 0;
+    for (let i = 0; i < depths.length; i++) {
+      if (depths[i] > 0) floodedCount++;
+    }
+    const end = performance.now();
+
+    console.log(
+      `[浸水解析] 読み込み済み ${analyzer.buildingCount} 棟（重複なし ${analyzer.uniqueBuildingCount} 棟・` +
+        `_zmin 欠損 ${analyzer.invalidBuildingCount} 棟） | ` +
+        `水位（標高）${WATER_LEVEL_ORTHOMETRIC_M} m で浸水 ${floodedCount} 棟 | ` +
+        `同期 ${(computeStart - syncStart).toFixed(1)} ms / 計算＋集計 ${(end - computeStart).toFixed(1)} ms`,
+    );
+  };
+
+  // 一覧が変わるたびにタイマーを掛け直し、変化が 0.5 秒止まったときだけ runAnalysis を実行する
+  registry.addChangeListener(() => {
+    window.clearTimeout(timerId);
+    timerId = window.setTimeout(runAnalysis, 500);
+  });
+
+  runAnalysis(); // 監視を始めた時点で読み込み済みの建物について、1回実行しておく
+}
+
+/**
  * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込む。
  *         片方の読み込みに失敗しても、もう片方は表示されるようにする。
+ * 【引数】なし
+ * 【戻り値】Promise<void>
+ */
+/**
+ * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込んだあと、
+ *         Wasm を初期化して、クリック調査と浸水解析を開始する。
  * 【引数】なし
  * 【戻り値】Promise<void>
  */
@@ -250,30 +299,31 @@ async function main(): Promise<void> {
   const viewer = createViewer('cesiumContainer');
   setInitialView(viewer);
 
-  // Promise.allSettled は、渡したすべての処理の「成功・失敗」を待ってから結果を返す。
-  // Promise.all と違い、1つが失敗しても他の処理を中断しない。
-  // 地形・建物はどちらも楕円体高で配置されるため、読み込む順番に依存しない。
-  const results = await Promise.allSettled([
+  // 地形と建物は、どちらも絶対的な高さで配置されるため、読み込む順番に依存しない。並行して読み込む。
+  const [terrainResult, buildingsResult] = await Promise.allSettled([
     applyPlateauTerrain(viewer),
     addPlateauBuildings(viewer, PLATEAU_BLDG_URL),
   ]);
+  if (terrainResult.status === 'rejected') {
+    console.error('地形（PLATEAU-Terrain）の読み込みに失敗しました:', terrainResult.reason);
+  }
+  if (buildingsResult.status === 'rejected') {
+    console.error('建物（PLATEAU 3D Tiles）の読み込みに失敗しました:', buildingsResult.reason);
+  }
 
-  // 失敗したものだけを Console に出す（どちらが失敗したかわかるよう名前を添える）
-  const labels = ['地形（PLATEAU-Terrain）', '建物（PLATEAU 3D Tiles）'];
-  results.forEach((result, index) => {
-    if (result.status === 'rejected') {
-      console.error(`${labels[index]} の読み込みに失敗しました:`, result.reason);
-    }
-  });
-
-    // initWasm() は、Wasm の線形メモリ（memory）などを含むオブジェクトを返す。
-  // ゼロコピーで Float64Array のビューを作るには、この memory.buffer が必要になる。
+  // initWasm() は、Wasm の線形メモリ（memory）などを含むオブジェクトを返す
   const wasm = await initWasm();
   setupFloodDepthProbe(viewer);
   setupBuildingInspector(viewer);
 
-  // 開発中（npm run dev）だけ、ベンチマークと落とし穴の再現を実行する
-  if (import.meta.env.DEV) {
+  // 建物の読み込みに成功したときだけ、浸水解析を開始する
+  if (buildingsResult.status === 'fulfilled') {
+    startFloodAnalysis(buildingsResult.value, wasm.memory);
+  }
+
+  // ベンチマークは毎回動くと重いので、URL に ?bench を付けたときだけ実行する
+  // 例）http://localhost:5173/?bench
+  if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('bench')) {
     runFloodDepthBenchmark(
       1_000_000,
       WATER_LEVEL_ORTHOMETRIC_M + APPROX_GEOID_HEIGHT_TOKYO_M,
