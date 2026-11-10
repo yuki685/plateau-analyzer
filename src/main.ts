@@ -5,6 +5,7 @@ import {
   Credit,
   Cartesian3,
   Cesium3DTileset,
+  CesiumTerrainProvider, // 追加：quantized-mesh 形式の地形を読む係
   Math as CesiumMath, // JS 標準の Math と名前がぶつかるので別名で読み込む
 } from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css'; // Cesium の UI（ボタン・出典表示など）の見た目
@@ -24,6 +25,11 @@ declare global {
 const PLATEAU_BLDG_URL =
   'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13101-bldg-lod1-texture-latest/tileset.json';
 
+// PLATEAU-Terrain（日本全国の地形。quantized-mesh 形式・楕円体高・Cesium ion のトークン不要）。
+// 公式ドキュメント: https://docs.plateauview.mlit.go.jp/datasets/terrain/
+// 出典表示「PLATEAU | Mapterhorn | 国土地理院」は layer.json に含まれ、Cesium が自動で表示する。
+// 試験運用サービスのため、提供期間は保証されていない。
+const PLATEAU_TERRAIN_URL = 'https://tile.plateauview.mlit.go.jp/terrain';
 /**
  * 【概要】Cesium が実行時に fetch する静的ファイル（Workers / Assets など）の置き場所を設定する。
  *         Viewer を生成するより「前」に呼ぶ必要がある。
@@ -72,6 +78,24 @@ function createViewer(containerId: string): Viewer {
 }
 
 /**
+ * 【概要】PLATEAU-Terrain（楕円体基準の日本の地形）を読み込み、Viewer の地形として設定する。
+ *         建物データと同じ「楕円体高」の基準になるため、建物が地面に正しく接地する。
+ * 【引数】viewer - 地形を設定する Viewer
+ * 【戻り値】Promise<void>
+ */
+async function applyPlateauTerrain(viewer: Viewer): Promise<void> {
+  // fromUrl はまず layer.json（地形タイルの目次）を取得し、ズーム範囲や出典情報を読み取る。
+  // 以降は 3D Tiles と同じく、カメラに映る範囲・必要な細かさのタイルだけを自動で取得する。
+  viewer.terrainProvider = await CesiumTerrainProvider.fromUrl(PLATEAU_TERRAIN_URL, {
+    // 各頂点の「面の向き（法線）」も受け取る。光の当たり方で起伏の陰影がつき、地形が立体的に見える。
+    requestVertexNormals: true,
+  });
+
+  // 地形の陰に隠れるはずのもの（坂の向こうの建物など）を、正しく隠して描画する。
+  viewer.scene.globe.depthTestAgainstTerrain = true;
+}
+
+/**
  * 【概要】PLATEAU の建築物 3D Tiles を読み込み、シーンに追加する。
  * 【引数】viewer - 追加先の Viewer
  *         url    - 3D Tiles の目次ファイル（tileset.json）の URL
@@ -112,7 +136,8 @@ function setInitialView(viewer: Viewer): void {
 }
 
 /**
- * 【概要】アプリのエントリーポイント。初期化処理を順番に実行する。
+ * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込む。
+ *         片方の読み込みに失敗しても、もう片方は表示されるようにする。
  * 【引数】なし
  * 【戻り値】Promise<void>
  */
@@ -120,7 +145,22 @@ async function main(): Promise<void> {
   configureCesiumBaseUrl();
   const viewer = createViewer('cesiumContainer');
   setInitialView(viewer);
-  await addPlateauBuildings(viewer, PLATEAU_BLDG_URL);
+
+  // Promise.allSettled は、渡したすべての処理の「成功・失敗」を待ってから結果を返す。
+  // Promise.all と違い、1つが失敗しても他の処理を中断しない。
+  // 地形・建物はどちらも楕円体高で配置されるため、読み込む順番に依存しない。
+  const results = await Promise.allSettled([
+    applyPlateauTerrain(viewer),
+    addPlateauBuildings(viewer, PLATEAU_BLDG_URL),
+  ]);
+
+  // 失敗したものだけを Console に出す（どちらが失敗したかわかるよう名前を添える）
+  const labels = ['地形（PLATEAU-Terrain）', '建物（PLATEAU 3D Tiles）'];
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      console.error(`${labels[index]} の読み込みに失敗しました:`, result.reason);
+    }
+  });
 }
 
 // main() の中で起きた例外（URL の間違い・通信エラーなど）を握りつぶさず Console に出す
