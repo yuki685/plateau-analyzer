@@ -721,12 +721,15 @@ function startFloodAnalysis(
       const { floodedCount } = colorizer.apply(analyzer, depths);
       floodedRatio = analyzer.uniqueBuildingCount > 0 ? floodedCount / analyzer.uniqueBuildingCount : 0;
       // 数値だけを埋め込むので、innerHTML を使っても安全（外部から来た文字列は含まない）
+      // 「○○ 棟 / △△ 棟（××%）が浸水」。スマホで折りたたんだときも、母数と割合まで見えるようにする
+      // （stat-note の補足だけは、折りたたみ時に隠す：style.css）
       statsHtml =
-        `<span class="stat-number">${floodedCount.toLocaleString()}</span> 棟が浸水` +
-        `<span class="stat-total"> / 読み込み済み ${analyzer.uniqueBuildingCount.toLocaleString()} 棟（${(floodedRatio * 100).toFixed(1)}%）</span>`;
+        `<span class="stat-number">${floodedCount.toLocaleString()}</span> 棟` +
+        ` / ${analyzer.uniqueBuildingCount.toLocaleString()} 棟（${(floodedRatio * 100).toFixed(1)}%）が浸水` +
+        `<span class="stat-note">（読み込み済みの建物のうち）</span>`;
       // 地域によっては属性 _zmin が欠けている可能性があるので、欠損があれば件数を表示する
       if (analyzer.invalidBuildingCount > 0) {
-        statsHtml += `<br><span class="stat-total">_zmin 欠損 ${analyzer.invalidBuildingCount.toLocaleString()} 棟</span>`;
+        statsHtml += `<br><span class="stat-note">_zmin 欠損 ${analyzer.invalidBuildingCount.toLocaleString()} 棟</span>`;
       }
     }
 
