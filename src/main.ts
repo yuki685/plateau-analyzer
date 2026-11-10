@@ -25,6 +25,7 @@ import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts'
 import { BuildingRegistry } from './buildingRegistry.ts';
 import { FloodAnalyzer } from './floodAnalyzer.ts';
 import { FloodColorizer } from './floodColorizer.ts';
+import { WaterSurface } from './waterSurface.ts';
 import { fetchBuildingAreas, type BuildingArea } from './plateauCatalog.ts';
 import { AutoAreaLoader } from './autoAreaLoader.ts';
 import { searchAreas } from './areaSearch.ts';
@@ -470,9 +471,9 @@ function createBathtubStyle(waterLevelM: number): Cesium3DTileStyle {
     // _zmin が欠けている建物は depth が NaN になり、どの比較も false になるので、最後の白になる
     color: {
       conditions: [
-        ['${depth} >= 3.0', "color('#08306b')"],
-        ['${depth} >= 0.5', "color('#4292c6')"],
-        ['${depth} > 0.0', "color('#9ecae1')"],
+        ['${depth} >= 3.0', "color('#a50f15')"],
+        ['${depth} >= 0.5', "color('#fb6a4a')"],
+        ['${depth} > 0.0', "color('#fcae91')"],
         ['true', "color('white')"],
       ],
     },
@@ -502,15 +503,20 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
   const stats = document.querySelector<HTMLElement>('#floodStats');
   const modeNote = document.querySelector<HTMLElement>('#modeNote');
   const modeNoteTooltip = document.querySelector<HTMLElement>('#modeNoteTooltip');
+  const waterSurfaceToggle = document.querySelector<HTMLInputElement>('#waterSurfaceToggle');
+  const waterSurfaceInfo = document.querySelector<HTMLElement>('#waterSurfaceInfo');
   if (
     !modeSelect || !officialGroup || !bathtubControls || !slider || !valueLabel || !stats ||
-    !modeNote || !modeNoteTooltip
+    !modeNote || !modeNoteTooltip || !waterSurfaceToggle || !waterSurfaceInfo
   ) {
     console.error('水位パネルの要素が見つかりません。index.html を確認してください。');
     return;
   }
 
   slider.value = String(WATER_LEVEL_ORTHOMETRIC_M);
+
+  // バスタブモデルの水面（3D の半透明の面）。ジオイド高は、読み込んだ建物から推定する
+  const waterSurface = new WaterSurface(viewer, analyzer);
 
   // 前回作った公式シナリオの選択肢（属性名を改行でつないだもの）。変化がなければ作り直さない
   let scenarioKey = '';
@@ -570,6 +576,7 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
     if (analyzer.sync(registry)) {
       colorizer.reset(analyzer.buildingCount);
       refreshScenarioOptions();
+      waterSurface.calibrate(); // 建物が変わったら、その場所のジオイド高を推定し直す
     }
 
     const mode = modeSelect.value;
@@ -618,6 +625,15 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
 
     const isBathtub = mode === BATHTUB_MODE || mode === BATHTUB_STYLE_MODE;
     bathtubControls.hidden = !isBathtub;
+
+    // 水面は、バスタブモデルのときだけ表示する（公式モードは水位という考え方がないため）
+    waterSurface.setWaterLevel(waterLevelM);
+    waterSurface.setVisible(isBathtub && waterSurfaceToggle.checked);
+    const geoid = waterSurface.estimatedGeoidHeightM;
+    waterSurfaceInfo.textContent =
+      geoid === null
+        ? '水面の高さを計算中…（建物と地形の読み込みを待っています）'
+        : `ジオイド高 約 ${geoid.toFixed(1)} m で楕円体高に換算（周辺の建物から推定）`;
     valueLabel.textContent = waterLevelM.toFixed(1);
     stats.textContent = statsText;
     const note =
@@ -633,6 +649,9 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
   };
 
   slider.addEventListener('input', update);
+  waterSurfaceToggle.addEventListener('change', update);
+  // カメラの移動でジオイド高が推定し直されるので、パネルの表示も更新する
+  viewer.camera.moveEnd.addEventListener(update);
   modeSelect.addEventListener('change', update);
 
   let timerId: number | undefined;
