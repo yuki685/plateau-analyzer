@@ -141,7 +141,9 @@ export function enhanceSelect(select: HTMLSelectElement): CustomSelect {
     sync();
   };
 
-  button.addEventListener('click', () => setOpen(list.hidden));
+  // ※ list.hidden は、新しい TypeScript の型定義では boolean | 'until-found'（文字列も入りうる）なので、
+  //   開閉の状態は、ボタンの aria-expanded（必ず 'true' / 'false'）から読み取る
+  button.addEventListener('click', () => setOpen(button.getAttribute('aria-expanded') !== 'true'));
   button.addEventListener('blur', () => setOpen(false));
   // キーボード操作：↓↑ で移動（閉じていれば開く）、Enter・Space で決定、Esc で閉じる
   button.addEventListener('keydown', (event) => {
