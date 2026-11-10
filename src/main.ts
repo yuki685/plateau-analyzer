@@ -8,6 +8,7 @@ import {
   Cesium3DTileset,
   Cesium3DTileStyle,        // 追加：3D Tiles の見た目を「式」で指定する仕組み
   Cesium3DTileFeature,      // 追加：3D Tiles の中の「建物1棟」を表すオブジェクト
+  HeadingPitchRange,        // 追加：カメラの向き（方位・俯角）と距離をまとめて指定する
   CesiumTerrainProvider, // 追加：quantized-mesh 形式の地形を読む係
   ScreenSpaceEventHandler,  // 追加：画面上のクリックなどの操作を受け取る係
   ScreenSpaceEventType,     // 追加：操作の種類（左クリックなど）
@@ -24,6 +25,7 @@ import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts'
 import { BuildingRegistry } from './buildingRegistry.ts';
 import { FloodAnalyzer } from './floodAnalyzer.ts';
 import { FloodColorizer } from './floodColorizer.ts';
+import { fetchBuildingAreas, type BuildingArea } from './plateauCatalog.ts';
 
 // TypeScript に「window には CESIUM_BASE_URL という文字列プロパティがある」と教える型宣言。
 // これがないと window.CESIUM_BASE_URL への代入が型エラーになる。
@@ -36,8 +38,8 @@ declare global {
 // PLATEAU 建築物モデル（千代田区・LOD1）の 3D Tiles 目次ファイルの URL。
 // データカタログ API（https://api.plateauview.mlit.go.jp/datacatalog/plateau-datasets）の
 // 「13101_bldg_lod1」の url を貼り付ける。年度更新で変わることがあるので、表示されなくなったらカタログを再確認する。
-const PLATEAU_BLDG_URL =
-  'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13101-bldg-lod1-texture-latest/tileset.json';
+// 最初に表示する地域（データカタログ上の ID）。URL はカタログから取得するので、ここには書かない
+const DEFAULT_AREA_ID = '13101_bldg_lod1'; // 東京都 千代田区
 
 // PLATEAU-Terrain（日本全国の地形。quantized-mesh 形式・楕円体高・Cesium ion のトークン不要）。
 // 公式ドキュメント: https://docs.plateauview.mlit.go.jp/datasets/terrain/
@@ -119,26 +121,87 @@ async function applyPlateauTerrain(viewer: Viewer): Promise<void> {
 }
 
 /**
- * 【概要】PLATEAU の建築物 3D Tiles を読み込み、シーンに追加する。
- *         あわせて、読み込まれた建物を追跡する BuildingRegistry を生成する。
- * 【引数】viewer - 追加先の Viewer
- *         url    - 3D Tiles の目次ファイル（tileset.json）の URL
- * 【戻り値】建物の一覧を管理する BuildingRegistry（Promise）
+ * 【概要】地域の選択欄を作り、選ばれた地域の建物（3D Tiles）を読み込む。
+ *         別の地域を選ぶと、前の地域のタイルセットを片付けてから、新しい地域を読み込んでカメラを移動する。
+ * 【引数】viewer   - 対象の Viewer
+ *         registry - 読み込み済み建物の一覧（タイルセットの追加・削除をここに知らせる）
+ *         areas    - 選択肢にする地域の一覧
+ * 【戻り値】なし
  */
-async function addPlateauBuildings(viewer: Viewer, url: string): Promise<BuildingRegistry> {
-  const tileset = await Cesium3DTileset.fromUrl(url);
+function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: BuildingArea[]): void {
+  const areaSelect = document.querySelector<HTMLSelectElement>('#areaSelect');
+  if (!areaSelect) {
+    console.error('地域の選択欄が見つかりません。index.html を確認してください。');
+    return;
+  }
 
-  // ★ 監視は primitives.add より「前」に始める。
-  //    追加した瞬間から描画とタイルの読み込みが始まるので、後から監視すると最初のタイルの tileLoad を取り逃す。
-  const registry = new BuildingRegistry(tileset);
+  // 都道府県ごとに optgroup（選択肢のグループ）を作り、その中に地域を並べる
+  areaSelect.replaceChildren(); // 「読み込み中…」の仮の選択肢を消す
+  const groups = new Map<string, HTMLOptGroupElement>();
+  for (const area of areas) {
+    let group = groups.get(area.prefecture);
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = area.prefecture;
+      groups.set(area.prefecture, group);
+      areaSelect.append(group);
+    }
+    group.append(new Option(area.label, area.id));
+  }
 
-  viewer.scene.primitives.add(tileset);
+  let currentTileset: Cesium3DTileset | null = null;
 
-  viewer.creditDisplay.addStaticCredit(
-    new Credit('<a href="https://www.mlit.go.jp/plateau/" target="_blank">PLATEAU（国土交通省）</a>', true),
-  );
+  /**
+   * 【概要】指定した地域の建物を読み込み、前の地域のタイルセットと入れ替える。
+   * 【引数】areaId - 地域の ID
+   *         flyTo  - 読み込み後にカメラをその地域へ移動するかどうか
+   * 【戻り値】Promise<void>
+   */
+  const loadArea = async (areaId: string, flyTo: boolean): Promise<void> => {
+    const area = areas.find((candidate) => candidate.id === areaId);
+    if (!area) return;
 
-  return registry;
+    // 読み込み中に別の地域が選ばれて、処理が入り乱れないように、読み込みが終わるまで選択欄を無効にする
+    areaSelect.disabled = true;
+    try {
+      const tileset = await Cesium3DTileset.fromUrl(area.url);
+
+      // 【片付けの順番が大事】先に一覧から外し（監視をやめ）、その後でシーンから取り除く。
+      // primitives.remove はタイルセットを破棄するため、逆の順番だと解放済みの建物が一覧に残ってしまう。
+      if (currentTileset) {
+        registry.removeTileset(currentTileset);
+        viewer.scene.primitives.remove(currentTileset);
+      }
+
+      // ★ 監視は primitives.add より「前」に始める（最初のタイルの tileLoad を取り逃さないため）
+      registry.addTileset(tileset);
+      viewer.scene.primitives.add(tileset);
+      currentTileset = tileset;
+
+      if (flyTo) {
+        // 地域全体が収まる距離（包む球の半径の2倍）だと、広い地域ではカメラが遠すぎて建物が点にしか見えない。
+        // そこで、建物が立体に見える距離（4km）を上限にする。広い地域では全体は収まらないが、中心部の建物が見える。
+        const MAX_FLY_RANGE_M = 4000;
+        const range = Math.min(tileset.boundingSphere.radius * 2, MAX_FLY_RANGE_M);
+        await viewer.flyTo(tileset, {
+          offset: new HeadingPitchRange(0, CesiumMath.toRadians(-35), range),
+        });
+      }
+    } catch (error) {
+      console.error(`${area.label} の建物の読み込みに失敗しました:`, error);
+    } finally {
+      areaSelect.disabled = false;
+    }
+  };
+
+  areaSelect.addEventListener('change', () => {
+    // void：Promise の完了を待たないことを明示する（エラーは loadArea の中で処理している）
+    void loadArea(areaSelect.value, true);
+  });
+
+  // 最初の地域を読み込む。カメラは setInitialView の視点のまま動かさない
+  areaSelect.value = DEFAULT_AREA_ID;
+  void loadArea(DEFAULT_AREA_ID, false);
 }
 
 /**
@@ -306,7 +369,6 @@ function createBathtubStyle(waterLevelM: number): Cesium3DTileStyle {
 function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: WebAssembly.Memory): void {
   const analyzer = new FloodAnalyzer(memory);
   const colorizer = new FloodColorizer();
-  const tileset = registry.tileset;
 
   const modeSelect = document.querySelector<HTMLSelectElement>('#floodMode');
   const officialGroup = document.querySelector<HTMLOptGroupElement>('#officialScenarios');
@@ -322,32 +384,39 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
 
   slider.value = String(WATER_LEVEL_ORTHOMETRIC_M);
 
-  const addedScenarioIds = new Set<string>();
+  // 前回作った公式シナリオの選択肢（属性名を改行でつないだもの）。変化がなければ作り直さない
+  let scenarioKey = '';
 
   /**
-   * 【概要】読み込まれた建物の属性名から「…_浸水深」を探し、まだない公式シナリオを選択肢に追加する。
+   * 【概要】読み込まれた建物の属性名から「…_浸水深」を集め、公式シナリオの選択肢を作り直す。
+   *         地域が変わるとシナリオの種類も変わるため、追加だけでなく、なくなったシナリオの削除も行う。
    * 【戻り値】なし
    */
-  const addScenarioOptions = (): void => {
-    for (const id of registry.findPropertyIds((propertyId) => propertyId.endsWith('_浸水深'))) {
-      if (addedScenarioIds.has(id)) continue;
-      addedScenarioIds.add(id);
-      officialGroup.append(new Option(id.replace(/_浸水深$/, ''), id));
-    }
+  const refreshScenarioOptions = (): void => {
+    const ids = registry.findPropertyIds((propertyId) => propertyId.endsWith('_浸水深'));
+    const key = ids.join('\n');
+    if (key === scenarioKey) return;
+    scenarioKey = key;
+
+    const selected = modeSelect.value;
+    officialGroup.replaceChildren(...ids.map((id) => new Option(id.replace(/_浸水深$/, ''), id)));
+
+    // 選択肢を作り直すと選択が外れるので、元のモードに戻す。
+    // 選んでいた公式シナリオが新しい地域にない場合は、バスタブモデルに戻す
+    const stillAvailable = selected === BATHTUB_MODE || selected === BATHTUB_STYLE_MODE || ids.includes(selected);
+    modeSelect.value = stillAvailable ? selected : BATHTUB_MODE;
   };
 
   // ---- 計測用の状態：「入力処理の時間」と「直後の1フレームの処理時間」を合わせて測る ----
-  let pendingMeasure = false; // 次のフレームを計測するかどうか
-  let measuredMode = ''; // 計測中のモード
-  let inputMs = 0; // 入力処理（update 関数）にかかった時間
+  let pendingMeasure = false;
+  let measuredMode = '';
+  let inputMs = 0;
   let frameStart = 0;
 
-  // フレームの更新が始まるとき（タイルの選択やスタイルの適用は、この後に行われる）
   viewer.scene.preUpdate.addEventListener(() => {
     if (pendingMeasure) frameStart = performance.now();
   });
 
-  // フレームの描画が終わったとき
   viewer.scene.postRender.addEventListener(() => {
     if (!pendingMeasure || frameStart === 0) return;
     const frameMs = performance.now() - frameStart;
@@ -367,19 +436,24 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
    */
   const update = (): void => {
     const start = performance.now();
+
+    // 建物一覧が変わっていたら、FloodBuffer の作り直し・色の記録のリセット・シナリオの選択肢の更新を行う。
+    // （シナリオの選択肢が変わるとモードが変わることがあるので、モードはこの後で読み取る）
+    if (analyzer.sync(registry)) {
+      colorizer.reset(analyzer.buildingCount);
+      refreshScenarioOptions();
+    }
+
     const mode = modeSelect.value;
     const waterLevelM = Number(slider.value);
 
-    if (analyzer.sync(registry)) {
-      colorizer.reset(analyzer.buildingCount);
-      addScenarioOptions();
-    }
-
-    // スタイル式モードから別のモードに切り替えたときは、スタイルを外す。
+    // スタイル式モードから別のモードに切り替えたときは、すべてのタイルセットからスタイルを外す。
     // スタイルを外すと Cesium が全建物の色を元（白）に戻すので、色の記録もリセットして全棟を塗り直させる。
     if (mode !== previousMode) {
       if (previousMode === BATHTUB_STYLE_MODE) {
-        tileset.style = undefined;
+        for (const tileset of registry.tilesets) {
+          tileset.style = undefined;
+        }
         colorizer.reset(analyzer.buildingCount);
       }
       previousMode = mode;
@@ -387,11 +461,13 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
 
     let statsText: string;
     if (mode === BATHTUB_STYLE_MODE) {
-      // スタイル式方式：式を設定するだけ。実際の色付けは、次のフレームで Cesium が行う
-      tileset.style = createBathtubStyle(waterLevelM);
+      // スタイル式方式：すべてのタイルセットに式を設定するだけ。実際の色付けは、次のフレームで Cesium が行う
+      const style = createBathtubStyle(waterLevelM);
+      for (const tileset of registry.tilesets) {
+        tileset.style = style;
+      }
       statsText = '浸水棟数：スタイル式モードでは数えられません（色付けだけを Cesium に任せるため）';
     } else {
-      // Rust 方式・公式モード：浸水深の配列を作り、区分が変わった建物だけ色を設定する
       // ※ バスタブ（Rust）の depths は Wasm のメモリを直接のぞくビューなので、ここですぐに使い切る
       const depths =
         mode === BATHTUB_MODE ? analyzer.compute(waterLevelM) : analyzer.readAttributeDepths(mode);
@@ -399,6 +475,10 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
       statsText =
         `浸水 ${floodedCount.toLocaleString()} 棟 / ` +
         `${analyzer.uniqueBuildingCount.toLocaleString()} 棟`;
+      // 地域によっては属性 _zmin が欠けている可能性があるので、欠損があれば件数を表示する
+      if (analyzer.invalidBuildingCount > 0) {
+        statsText += `（_zmin 欠損 ${analyzer.invalidBuildingCount.toLocaleString()} 棟）`;
+      }
     }
 
     const isBathtub = mode === BATHTUB_MODE || mode === BATHTUB_STYLE_MODE;
@@ -410,7 +490,6 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
       : mode === BATHTUB_STYLE_MODE ? MODE_NOTES.bathtubStyle
       : MODE_NOTES.official;
 
-    // 計測を予約する（入力処理の時間を記録し、次のフレームの処理時間と合わせて表示する）
     inputMs = performance.now() - start;
     measuredMode = mode === BATHTUB_MODE ? 'Rust方式' : mode === BATHTUB_STYLE_MODE ? 'スタイル式' : '公式';
     pendingMeasure = true;
@@ -429,14 +508,8 @@ function startFloodAnalysis(viewer: Viewer, registry: BuildingRegistry, memory: 
 }
 
 /**
- * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込む。
- *         片方の読み込みに失敗しても、もう片方は表示されるようにする。
- * 【引数】なし
- * 【戻り値】Promise<void>
- */
-/**
- * 【概要】アプリのエントリーポイント。Viewer を生成し、地形と建物を並行して読み込んだあと、
- *         Wasm を初期化して、クリック調査と浸水解析を開始する。
+ * 【概要】アプリのエントリーポイント。Viewer を生成し、地形とデータカタログを並行して読み込んだあと、
+ *         Wasm を初期化して、浸水解析と地域の選択を開始する。
  * 【引数】なし
  * 【戻り値】Promise<void>
  */
@@ -445,30 +518,38 @@ async function main(): Promise<void> {
   const viewer = createViewer('cesiumContainer');
   setInitialView(viewer);
 
-  // 地形と建物は、どちらも絶対的な高さで配置されるため、読み込む順番に依存しない。並行して読み込む。
-  const [terrainResult, buildingsResult] = await Promise.allSettled([
+  // PLATEAU の出典表示（地域を切り替えるたびに追加すると重複するので、最初に1回だけ追加する）
+  viewer.creditDisplay.addStaticCredit(
+    new Credit('<a href="https://www.mlit.go.jp/plateau/" target="_blank">PLATEAU（国土交通省）</a>', true),
+  );
+
+  // 建物の一覧は、地域を切り替えても同じものを使い続ける（タイルセットの追加・削除だけを知らせる）
+  const registry = new BuildingRegistry();
+
+  // 地形とデータカタログは互いに依存しないので、並行して読み込む
+  const [terrainResult, catalogResult] = await Promise.allSettled([
     applyPlateauTerrain(viewer),
-    addPlateauBuildings(viewer, PLATEAU_BLDG_URL),
+    fetchBuildingAreas(),
   ]);
   if (terrainResult.status === 'rejected') {
     console.error('地形（PLATEAU-Terrain）の読み込みに失敗しました:', terrainResult.reason);
   }
-  if (buildingsResult.status === 'rejected') {
-    console.error('建物（PLATEAU 3D Tiles）の読み込みに失敗しました:', buildingsResult.reason);
+  if (catalogResult.status === 'rejected') {
+    console.error('データカタログの取得に失敗しました:', catalogResult.reason);
   }
 
-  // initWasm() は、Wasm の線形メモリ（memory）などを含むオブジェクトを返す
   const wasm = await initWasm();
   setupFloodDepthProbe(viewer);
   setupBuildingInspector(viewer);
 
-  // 建物の読み込みに成功したときだけ、浸水解析を開始する
-  if (buildingsResult.status === 'fulfilled') {
-      startFloodAnalysis(viewer, buildingsResult.value, wasm.memory);
+  // 浸水解析を先に開始しておく（この時点では建物は0棟。地域が読み込まれると自動で更新される）
+  startFloodAnalysis(viewer, registry, wasm.memory);
+
+  if (catalogResult.status === 'fulfilled') {
+    setupAreaSelector(viewer, registry, catalogResult.value);
   }
 
   // ベンチマークは毎回動くと重いので、URL に ?bench を付けたときだけ実行する
-  // 例）http://localhost:5173/?bench
   if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('bench')) {
     runFloodDepthBenchmark(
       1_000_000,

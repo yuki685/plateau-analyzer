@@ -1,32 +1,22 @@
 import type { Cesium3DTile, Cesium3DTileFeature, Cesium3DTileset } from 'cesium';
 
 /**
- * 【概要】3D Tiles のタイルの読み込み・破棄に追従して、「いま読み込まれている建物」の一覧を管理する。
+ * 【概要】複数の 3D Tiles タイルセットについて、タイルの読み込み・破棄に追従して、
+ *         「いま読み込まれている建物」の一覧を管理する。
  *         一覧が変わるたびに版番号（changeVersion）を増やし、登録されたリスナーに通知する。
  *
  * 【注意】Cesium は、画面に必要なタイルだけを読み込み、不要になったタイルは破棄する。
  *         破棄されたタイルの建物（feature）を使い続けると、すでに解放されたオブジェクトを触ることになるため、
- *         tileUnload で必ず一覧から外す。
+ *         tileUnload で必ず一覧から外す。タイルセットごと破棄するときは、先に removeTileset を呼ぶこと。
  */
 export class BuildingRegistry {
   // タイル → そのタイルに含まれる建物（feature）の一覧
   private readonly featuresByTile = new Map<Cesium3DTile, Cesium3DTileFeature[]>();
- // 監視しているタイルセット（スタイル式を設定するために外から参照する）
-  readonly tileset: Cesium3DTileset;
+  // 監視中のタイルセット → 監視をやめるための関数の一覧（addEventListener の戻り値）
+  private readonly subscriptions = new Map<Cesium3DTileset, Array<() => void>>();
   // 一覧が変わるたびに増える番号。利用側は「前回から変わったか」をこの番号で判定する
   private version = 0;
   private readonly listeners: Array<() => void> = [];
-
-  /**
-   * 【概要】タイルセットの読み込み・破棄イベントの監視を開始する。
-   *         タイルの読み込みは描画が始まると同時に始まるため、primitives.add より「前」に生成すること。
-   * 【引数】tileset - 監視する 3D Tiles のタイルセット
-   */
-  constructor(tileset: Cesium3DTileset) {
-    this.tileset = tileset;
-    tileset.tileLoad.addEventListener((tile: Cesium3DTile) => this.handleTileLoad(tile));
-    tileset.tileUnload.addEventListener((tile: Cesium3DTile) => this.handleTileUnload(tile));
-  }
 
   /**
    * 【概要】一覧の版番号を返す。一覧が変わるたびに1ずつ増える。
@@ -34,6 +24,59 @@ export class BuildingRegistry {
    */
   get changeVersion(): number {
     return this.version;
+  }
+
+  /**
+   * 【概要】監視中のタイルセットの一覧を返す（スタイル式の設定などに使う）。
+   * 【戻り値】タイルセットの配列
+   */
+  get tilesets(): Cesium3DTileset[] {
+    return [...this.subscriptions.keys()];
+  }
+
+  /**
+   * 【概要】タイルセットの監視を開始する。
+   *         タイルの読み込みは描画が始まると同時に始まるため、primitives.add より「前」に呼ぶこと。
+   * 【引数】tileset - 監視する 3D Tiles のタイルセット
+   * 【戻り値】なし
+   */
+  addTileset(tileset: Cesium3DTileset): void {
+    if (this.subscriptions.has(tileset)) return;
+
+    // addEventListener は「監視をやめるための関数」を返すので、removeTileset で使うために保存しておく
+    const unsubscribers = [
+      tileset.tileLoad.addEventListener((tile: Cesium3DTile) => this.handleTileLoad(tile)),
+      tileset.tileUnload.addEventListener((tile: Cesium3DTile) => this.handleTileUnload(tile)),
+    ];
+    this.subscriptions.set(tileset, unsubscribers);
+  }
+
+  /**
+   * 【概要】タイルセットの監視をやめ、そのタイルセットの建物をすべて一覧から外す。
+   *         タイルセットを破棄する（primitives.remove など）より「前」に呼ぶこと。
+   * 【引数】tileset - 監視をやめるタイルセット
+   * 【戻り値】なし
+   */
+  removeTileset(tileset: Cesium3DTileset): void {
+    const unsubscribers = this.subscriptions.get(tileset);
+    if (!unsubscribers) return;
+
+    for (const unsubscribe of unsubscribers) {
+      unsubscribe();
+    }
+    this.subscriptions.delete(tileset);
+
+    // Map をループしながら削除すると読み飛ばしが起きうるため、先にキーを配列にコピーしてから調べる
+    let removed = false;
+    for (const tile of [...this.featuresByTile.keys()]) {
+      if (tile.tileset === tileset) {
+        this.featuresByTile.delete(tile);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.notifyChanged();
+    }
   }
 
   /**
@@ -60,7 +103,7 @@ export class BuildingRegistry {
     return all;
   }
 
-    /**
+  /**
    * 【概要】読み込み済みの建物が持つ属性名のうち、条件に合うものを重複なく集めて返す。
    *         同じタイルの建物は同じ属性名の一覧を持つため、各タイルの先頭の1棟だけを調べる（全棟を調べると重いため）。
    * 【引数】predicate - 集めたい属性名なら true を返す関数
