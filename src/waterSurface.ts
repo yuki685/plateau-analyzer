@@ -1,11 +1,14 @@
 import {
-  CallbackProperty,
   Cartesian2,
   Cartographic,
   Color,
+  EllipsoidSurfaceAppearance,
+  GeometryInstance,
+  Material,
+  Primitive,
   Rectangle,
+  RectangleGeometry,
   Math as CesiumMath,
-  type Entity,
   type Viewer,
 } from 'cesium';
 import type { FloodAnalyzer } from './floodAnalyzer.ts';
@@ -38,6 +41,13 @@ const WATER_COLOR = Color.fromCssColorString('#1e88e5').withAlpha(0.45);
  *   水位の高さに、画面を覆う大きさの水平な面を置くだけ。地形との前後関係は Cesium が判定する
  *   （depthTestAgainstTerrain が有効なので、水面より高い地面は水面の上に出て見え、低い地面は水面の下に沈んで見える）。
  *
+ * 【Entity ではなく Primitive で描く理由】
+ *   Entity の水面は「クリックで選べる物」として扱われ、建物の手前にあるとクリックや選択の判定をふさぐ。
+ *   特に、選んだ建物の黄色い輪郭（シルエット）は「その画素に描かれている物の ID」で選ばれた建物かを判定するため、
+ *   水面に覆われた部分（水に浸かった部分）だけ輪郭が出なかった。
+ *   Primitive なら allowPicking: false で「選べない物」にでき、ID の判定にも加わらない。
+ *   代わりに、高さや範囲が変わるたびに作り直す（水面は 100 区画ほどの小さな形なので、作り直しは一瞬で済む）。
+ *
  * 【高さの基準】
  *   水位は「標高」で指定されるが、Cesium の座標は「楕円体高」なので、ジオイド高を足して変換する必要がある。
  *   ジオイド高は地域ごとに違う（日本では約 30〜45m）ため、画面の中央付近の建物について
@@ -47,7 +57,8 @@ const WATER_COLOR = Color.fromCssColorString('#1e88e5').withAlpha(0.45);
 export class WaterSurface {
   private readonly viewer: Viewer;
   private readonly analyzer: FloodAnalyzer;
-  private readonly entity: Entity;
+  private primitive: Primitive | null = null; // 今描いている水面（まだ作っていなければ null）
+  private builtKey = ''; // 今の水面を作ったときの高さと範囲（変わっていなければ作り直さない）
 
   private waterLevelOrthometricM = 0; // 水位（標高, m）
   private geoidHeightM: number | null = null; // 推定したジオイド高（まだ推定できていなければ null）
@@ -62,19 +73,10 @@ export class WaterSurface {
   constructor(viewer: Viewer, analyzer: FloodAnalyzer) {
     this.viewer = viewer;
     this.analyzer = analyzer;
-    this.entity = viewer.entities.add({
-      show: false,
-      rectangle: {
-        // CallbackProperty：値を毎フレーム関数から読み直すプロパティ。水位を動かすたびに作り直さなくて済む
-        coordinates: new CallbackProperty(() => this.extent, false),
-        height: new CallbackProperty(() => this.ellipsoidalHeight(), false),
-        material: WATER_COLOR,
-        granularity: GRANULARITY_RAD,
-      },
-    });
     viewer.camera.moveEnd.addEventListener(() => {
       this.updateExtent();
       this.calibrate();
+      this.rebuild();
     });
     this.updateExtent();
   }
@@ -88,12 +90,32 @@ export class WaterSurface {
   }
 
   /**
+   * 【概要】水面を一時的に隠して処理を行い、終わったら元に戻す。
+   *         クリックした建物を調べる（pick）ときに使う。水面は allowPicking: false でも、クリックの判定で
+   *         「手前の面」として残り、水に沈んだ部分の建物が選べなかったため。
+   *         pick はその場で（同期的に）描画して判定するので、その間だけ隠せば画面がちらつくことはない。
+   * 【引数】action - 水面を隠している間に行う処理
+   * 【戻り値】action の戻り値
+   */
+  withHidden<T>(action: () => T): T {
+    const primitive = this.primitive;
+    const wasShown = primitive?.show ?? false;
+    if (primitive) primitive.show = false;
+    try {
+      return action();
+    } finally {
+      if (primitive && !primitive.isDestroyed()) primitive.show = wasShown;
+    }
+  }
+
+  /**
    * 【概要】水位を変える。
    * 【引数】orthometricM - 水位（標高, m）
    * 【戻り値】なし
    */
   setWaterLevel(orthometricM: number): void {
     this.waterLevelOrthometricM = orthometricM;
+    this.rebuild();
   }
 
   /**
@@ -103,7 +125,49 @@ export class WaterSurface {
    */
   setVisible(visible: boolean): void {
     this.wantedVisible = visible;
-    this.entity.show = visible && this.geoidHeightM !== null;
+    this.rebuild();
+  }
+
+  /**
+   * 【概要】水面を、今の水位・ジオイド高・範囲で描き直す。どれも変わっていなければ、表示の切り替えだけ行う。
+   * 【戻り値】なし
+   */
+  private rebuild(): void {
+    const show = this.wantedVisible && this.geoidHeightM !== null;
+    if (!show) {
+      if (this.primitive) this.primitive.show = false;
+      return;
+    }
+
+    const height = this.ellipsoidalHeight();
+    const e = this.extent;
+    const key = `${height.toFixed(2)}|${e.west}|${e.south}|${e.east}|${e.north}`;
+    if (this.primitive && key === this.builtKey) {
+      this.primitive.show = true;
+      return;
+    }
+
+    // 前の水面を片付ける（primitives.remove は、取り除いた Primitive を破棄する）
+    if (this.primitive) this.viewer.scene.primitives.remove(this.primitive);
+    this.primitive = this.viewer.scene.primitives.add(
+      new Primitive({
+        geometryInstances: new GeometryInstance({
+          geometry: new RectangleGeometry({
+            rectangle: Rectangle.clone(e),
+            height,
+            granularity: GRANULARITY_RAD,
+            vertexFormat: EllipsoidSurfaceAppearance.VERTEX_FORMAT,
+          }),
+        }),
+        appearance: new EllipsoidSurfaceAppearance({
+          material: Material.fromType('Color', { color: WATER_COLOR }),
+          aboveGround: true, // 地面より上にある面として描く（下から見たときも表示される）
+        }),
+        allowPicking: false, // クリックや選択の判定に加えない（建物の選択と輪郭を邪魔しない）
+        asynchronous: false, // すぐに作って表示する（既定の非同期だと、スライダーを動かしたときに一瞬消える）
+      }),
+    ) as Primitive;
+    this.builtKey = key;
   }
 
   /**

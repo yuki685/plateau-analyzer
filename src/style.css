@@ -14,7 +14,7 @@
   --text: #f5f7fb;
   --text-muted: rgba(235, 240, 250, 0.68);
   --accent: #4fc3f7; /* 操作部品の色（水面の青に合わせる） */
-  --danger: #fb6a4a; /* 浸水の色（凡例の中間の赤） */
+  --danger: #ff8c1a; /* 浸水の色（凡例の中間のオレンジ） */
   --radius: 16px;
   --font: 'Inter', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', system-ui, sans-serif;
 }
@@ -58,42 +58,67 @@ body,
 /* ───────── ヘッダー（タイトルと折りたたみボタン） ───────── */
 
 .panel-header {
-  display: flex;
+  /*
+   * 2 段にする：上の段にアプリ名だけを置き、下の段に「ロゴ・説明文・ボタン」を並べる。
+   * HTML は .brand（ロゴ＋アプリ名＋説明文）と .header-actions（ボタン）の 2 つに分かれているが、
+   * .brand とその中の div を display: contents にして「箱をなくし」、中身を直接この grid に並べている
+   */
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas:
+    'title title title'
+    'mark  sub   actions';
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 14px 14px 16px;
+  gap: 6px 8px;
+  padding: 14px 12px 14px 14px;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+.brand,
+.brand > div {
+  display: contents;
 }
 
 .brand h1 {
+  grid-area: title;
+}
+
+.brand-mark {
+  grid-area: mark;
+}
+
+.brand p {
+  grid-area: sub;
+}
+
+.header-actions {
+  grid-area: actions;
+}
+
+
+.brand h1 {
   margin: 0;
-  font-size: 15px;
+  white-space: nowrap; /* アプリ名は折り返さない */
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.02em;
 }
 
 .brand p {
   margin: 0;
-  font-size: 11px;
+  font-size: 10.5px;
+  line-height: 1.5;
   color: var(--text-muted);
 }
 
 /* ロゴマーク：赤い建物が青い水面に浸かっている様子を、グラデーションだけで描く */
 .brand-mark {
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border-radius: 9px;
   background:
     linear-gradient(to top, rgba(79, 195, 247, 0.9) 0 38%, transparent 38%),
-    linear-gradient(to right, transparent 0 22%, #fb6a4a 22% 44%, transparent 44% 56%, #a50f15 56% 78%, transparent 78%)
+    linear-gradient(to right, transparent 0 22%, #ff8c1a 22% 44%, transparent 44% 56%, #ff0000 56% 78%, transparent 78%)
       bottom / 100% 80% no-repeat,
     rgba(255, 255, 255, 0.1);
   border: 1px solid var(--glass-border);
@@ -404,7 +429,8 @@ body,
   display: block;
   width: 0;
   height: 100%;
-  background: linear-gradient(to right, #fcae91, #fb6a4a, #a50f15);
+  /* 割合を表すだけなので、浸水の深さの色（黄・オレンジ・赤）とは分け、水面と同じ青の 1 色にする */
+  background: var(--accent);
   border-radius: inherit;
   transition: width 0.3s ease;
 }
@@ -538,7 +564,7 @@ body,
 /* 文字の入ったボタン（「操作ガイド」）：正方形のアイコンボタンを、文字の長さに合わせて横に広げる */
 .icon-button.text-button {
   width: auto;
-  padding: 0 12px;
+  padding: 0 10px;
   font: 600 12px/1 var(--font);
   white-space: nowrap;
 }
@@ -647,6 +673,41 @@ body,
   color: var(--text-muted);
 }
 
+/* 通信量の警告：黄色の帯で目立たせる（警告色。選んだ建物の輪郭と同じ考え方） */
+.welcome-warning {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 14px;
+  padding: 10px 12px 10px 14px;
+  background: rgba(255, 214, 0, 0.1);
+  border: 1px solid rgba(255, 214, 0, 0.45);
+  border-left: 4px solid #ffd600;
+  border-radius: 10px;
+}
+
+.welcome-warning strong {
+  color: #ffe566;
+}
+
+/* 同意のダイアログ：警告だけなので、操作ガイドより少し狭くする */
+.welcome.consent {
+  width: min(420px, calc(100vw - 32px));
+}
+
+.welcome.consent .welcome-warning {
+  gap: 8px;
+}
+
+.welcome-warning span {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.welcome-warning b {
+  font-size: 12px;
+  color: #ffe566;
+}
+
 .welcome-lead {
   margin: 0 0 16px;
 }
@@ -685,14 +746,47 @@ body,
   border-radius: 50%;
 }
 
+.welcome-steps strong {
+  font-size: 15px; /* 見出しは本文（13px）より少し大きくする */
+  line-height: 1.5;
+}
+
 .welcome-steps span {
   color: var(--text-muted);
 }
 
-.welcome form {
+.welcome-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 10px 16px;
   margin-top: 18px;
+}
+
+/* 「利用しない」：赤いボタン（了承ボタンの青と色で区別し、押し間違いを防ぐ） */
+.secondary-button {
+  display: block;
+  padding: 9px 22px;
+  color: #fff;
+  font: 600 14px/1 var(--font);
+  text-align: center;
+  text-decoration: none;
+  background: #e53935;
+  border: none;
+  border-radius: 999px;
+  transition: filter 0.15s;
+}
+
+.secondary-button:hover {
+  filter: brightness(1.1);
+}
+
+/* 同意のダイアログ：ボタンを横幅いっぱいで縦に並べ、押し間違えないように間を空ける */
+.welcome.consent .welcome-actions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 20px;
 }
 
 .primary-button {
@@ -951,6 +1045,10 @@ body,
     padding: 8px 10px;
   }
 
+  .welcome-steps strong {
+    font-size: 14px; /* スマホの本文（12px）より少し大きくする */
+  }
+
   /* ヘッダーを低くする（一言説明は、使い方のモーダルで読めるので省く） */
   .panel-header {
     padding: 8px 8px 8px 12px;
@@ -958,6 +1056,15 @@ body,
 
   .brand p {
     display: none;
+  }
+
+  /* スマホ：説明文を出さないので、ロゴ・アプリ名・ボタンを 1 段に並べて、ヘッダーを低く保つ */
+  .panel-header {
+    grid-template-areas: 'mark title actions';
+  }
+
+  .brand h1 {
+    font-size: 14px;
   }
 
   .brand-mark {
