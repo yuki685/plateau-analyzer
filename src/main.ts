@@ -315,8 +315,8 @@ function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: Bu
 }
 
 // 使い方の説明を、すでに見たかどうかを覚えておく、ブラウザの保存領域（localStorage）のキー
-// 通信量について同意したかどうかを覚えておく、ブラウザの保存領域（localStorage）のキー
-const DATA_CONSENT_KEY = 'plateau-analyzer:data-consent';
+// 操作ガイドを一度見たかどうかを覚えておく、ブラウザの保存領域（localStorage）のキー
+const GUIDE_SEEN_KEY = 'plateau-analyzer:guide-seen';
 
 /**
  * 【概要】ダイアログを開き、いつも一番上から見せる。
@@ -356,45 +356,48 @@ function setupGuideDialog(): () => void {
 }
 
 /**
- * 【概要】はじめて開いたときに、通信量についての同意を求める。
- *         同意するまでは、地図・地形・建物のデータを一切読み込まない（main で、この Promise を待ってから Viewer を作る）。
- *         同意しない場合は、PLATEAU の公式サイトへ移動する（ボタンはただのリンク）。
- *         一度同意したら覚えておき、次からは聞かずに始める。
- *         localStorage は、プライベートブラウズなどで使えない（例外が出る）ことがあるので、try/catch で囲む（使えない場合は毎回聞く）。
- * 【戻り値】同意されたら解決する Promise。値は「今回はじめて同意した」なら true、以前に同意済みなら false
+ * 【概要】ページを開くたびに（再読み込み・再訪問のときも）、通信量についての了承を求める。
+ *         了承するまでは、地図・地形・建物のデータを一切読み込まない（main で、この Promise を待ってから Viewer を作る）。
+ *         「利用しない」を選んだ場合は、PLATEAU の公式サイトへ移動する（ボタンはただのリンク）。
+ *         了承の結果は保存しない（通信量に上限のある回線で開いたときに、毎回気づけるようにするため）。
+ * 【戻り値】了承されたら解決する Promise
  */
-function askDataConsent(): Promise<boolean> {
+function askDataConsent(): Promise<void> {
   const dialog = document.querySelector<HTMLDialogElement>('#consentDialog');
   const agreeButton = document.querySelector<HTMLButtonElement>('#agreeButton');
-  if (!dialog || !agreeButton) return Promise.resolve(false); // 要素がない場合は、ページが動かなくなるのを避けて、そのまま始める
+  if (!dialog || !agreeButton) return Promise.resolve(); // 要素がない場合は、ページが動かなくなるのを避けて、そのまま始める
 
-  let consented = false;
-  try {
-    consented = localStorage.getItem(DATA_CONSENT_KEY) === '1';
-  } catch {
-    consented = false;
-  }
-  if (consented) return Promise.resolve(false);
-
-  // Esc キーでは閉じさせない（閉じると、同意も拒否もしないまま進めてしまうため）
+  // Esc キーでは閉じさせない（閉じると、了承も拒否もしないまま進めてしまうため）
   dialog.addEventListener('cancel', (event) => event.preventDefault());
 
   return new Promise((resolve) => {
     agreeButton.addEventListener(
       'click',
       () => {
-        try {
-          localStorage.setItem(DATA_CONSENT_KEY, '1');
-        } catch {
-          // 保存できなくても、次回もう一度聞かれるだけなので、何もしない
-        }
         dialog.close();
-        resolve(true);
+        resolve();
       },
       { once: true },
     );
     openDialogAtTop(dialog);
   });
+}
+
+/**
+ * 【概要】操作ガイドをまだ見たことがなければ、開く（はじめて使う人だけ）。見たことは localStorage に記録する。
+ *         localStorage は、プライベートブラウズなどで使えない（例外が出る）ことがあるので、try/catch で囲む（使えない場合は毎回開く）。
+ * 【引数】openGuide - 操作ガイドを開く関数
+ * 【戻り値】なし
+ */
+function openGuideOnFirstVisit(openGuide: () => void): void {
+  let seen = false;
+  try {
+    seen = localStorage.getItem(GUIDE_SEEN_KEY) === '1';
+    localStorage.setItem(GUIDE_SEEN_KEY, '1');
+  } catch {
+    seen = false;
+  }
+  if (!seen) openGuide();
 }
 
 /**
@@ -872,8 +875,8 @@ async function main(): Promise<void> {
   // 通信量についての同意を得るまでは、地図・地形・建物を読み込まない（Viewer を作った時点で地図の読み込みが始まるため、その前に待つ）
   setupPanelToggle();
   const openGuide = setupGuideDialog();
-  const firstTime = await askDataConsent();
-  if (firstTime) openGuide(); // はじめて同意した直後だけ、続けて操作ガイドを出す（地図の読み込みは裏で始まる）
+  await askDataConsent();
+  openGuideOnFirstVisit(openGuide); // はじめて使う人だけ、続けて操作ガイドを出す（地図の読み込みは裏で始まる）
 
   configureCesiumBaseUrl();
   const viewer = createViewer('cesiumContainer');
