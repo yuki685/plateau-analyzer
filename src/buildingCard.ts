@@ -22,9 +22,9 @@ export type DepthSource = (feature: Cesium3DTileFeature) => DepthInfo;
 // 浸水深の区分ごとの、色と説明（凡例と同じ区分・色）
 const DEPTH_LEVELS = [
   { color: 'rgba(255, 255, 255, 0.25)', text: '浸水なし' },
-  { color: '#fcae91', text: '0.5 m 未満（床下浸水の目安）' },
-  { color: '#fb6a4a', text: '0.5〜3 m（床上浸水〜1階が水没する目安）' },
-  { color: '#a50f15', text: '3 m 以上（2階以上に達する目安）' },
+  { color: '#ffd84d', text: '0.5 m 未満（床下浸水の目安）' },
+  { color: '#ff8c1a', text: '0.5〜3 m（床上浸水〜1階が水没する目安）' },
+  { color: '#ff0000', text: '3 m 以上（2階以上に達する目安）' },
 ] as const;
 
 // 「すべての属性」で、英語の属性名を日本語に置き換える表（前置きの「bldg:」「uro:…_uro:」などを省いた名前で引く）
@@ -78,7 +78,7 @@ const HIDDEN_PROPERTY = /^_(?!zmin$|zmax$)|^attributes$/;
  * 【概要】建物をクリック・タップしたときに、主な属性と浸水深をカードで表示する。
  *         Cesium 標準の InfoBox は、60 個以上の属性をそのまま並べるため長く、スマホでは見切れてしまう。
  *         そのため、よく見る属性だけを見やすく表示し、残りは「すべての属性」に折りたたむ。
- *         選んだ建物は、輪郭を黄色で光らせて（シルエット）、どの建物かを分かるようにする。
+ *         選んだ建物は、輪郭を白で光らせて（シルエット）、どの建物かを分かるようにする。
  */
 export class BuildingCard {
   private readonly card: HTMLElement;
@@ -96,6 +96,8 @@ export class BuildingCard {
 
   private feature: Cesium3DTileFeature | null = null; // 表示中の建物
   private depthSource: DepthSource | null = null;
+  // クリックした物を調べる処理を包む関数（水面を一時的に隠すために使う）。設定されるまでは、そのまま実行する
+  private pickWrapper: <T>(action: () => T) => T = (action) => action();
 
   /**
    * 【概要】カードの要素を取得し、建物のクリック・タップと、閉じる操作を受け付ける。
@@ -123,9 +125,8 @@ export class BuildingCard {
     this.highlight = null;
     if (PostProcessStageLibrary.isSilhouetteSupported(viewer.scene)) {
       const edge = PostProcessStageLibrary.createEdgeDetectionStage();
-      // 純粋な黄色（#ffff00）。輪郭は、背景の赤い建物と少し混ざって描かれるため、
-      // 少しでも赤みのある黄色（#ffd600 など）だとオレンジに見えてしまう
-      edge.uniforms.color = Color.YELLOW;
+      // 白。浸水の色（黄・オレンジ・赤）や青い水面のどれとも重ならず、選んだ建物がはっきり分かる
+      edge.uniforms.color = Color.WHITE;
       edge.uniforms.length = 0.01;
       edge.selected = [];
       viewer.scene.postProcessStages.add(PostProcessStageLibrary.createSilhouetteStage([edge]));
@@ -136,7 +137,9 @@ export class BuildingCard {
     // ※ LEFT_CLICK は、ドラッグ（地図の移動）のときは発生しないので、地図の操作とは区別される
     const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction((click: ScreenSpaceEventHandler.PositionedEvent) => {
-      const picked: unknown = viewer.scene.pick(click.position);
+      // 水面（半透明の面）があると、水に沈んだ部分の建物がクリックで選べない。
+      // そのため、pickWrapper（main.ts で WaterSurface.withHidden を設定）で水面を一時的に隠してから調べる
+      const picked: unknown = this.pickWrapper(() => viewer.scene.pick(click.position));
       if (picked instanceof Cesium3DTileFeature) {
         this.open(picked);
       } else {
@@ -155,6 +158,15 @@ export class BuildingCard {
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !this.card.hidden) this.close();
     });
+  }
+
+  /**
+   * 【概要】クリックした物を調べる処理を包む関数を設定する（水面を一時的に隠して、水に沈んだ建物も選べるようにする）。
+   * 【引数】wrapper - 渡された処理を実行して、その戻り値を返す関数
+   * 【戻り値】なし
+   */
+  setPickWrapper(wrapper: <T>(action: () => T) => T): void {
+    this.pickWrapper = wrapper;
   }
 
   /**

@@ -24,7 +24,7 @@ import initWasm, { flood_depth } from '../wasm/pkg/plateau_analyzer.js';
 import { runFloodDepthBenchmark, demonstrateDetachedView } from './benchmark.ts';
 import { BuildingRegistry } from './buildingRegistry.ts';
 import { FloodAnalyzer } from './floodAnalyzer.ts';
-import { FloodColorizer } from './floodColorizer.ts';
+import { FloodColorizer, applyBuildingShader } from './floodColorizer.ts';
 import { WaterSurface } from './waterSurface.ts';
 import { BuildingCard } from './buildingCard.ts';
 import { enhanceSelect } from './customSelect.ts';
@@ -315,36 +315,33 @@ function setupAreaSelector(viewer: Viewer, registry: BuildingRegistry, areas: Bu
 }
 
 // 使い方の説明を、すでに見たかどうかを覚えておく、ブラウザの保存領域（localStorage）のキー
-const WELCOME_SEEN_KEY = 'plateau-analyzer:welcome-seen';
+// 通信量について同意したかどうかを覚えておく、ブラウザの保存領域（localStorage）のキー
+const DATA_CONSENT_KEY = 'plateau-analyzer:data-consent';
 
 /**
- * 【概要】使い方の説明（モーダル）を、はじめて開いたときだけ表示する。ヘッダーの「?」ボタンで、いつでも開き直せる。
- *         localStorage は、プライベートブラウズなどで使えない（例外が出る）ことがあるので、try/catch で囲む。
- *         使えない場合は、毎回表示する。
+ * 【概要】ダイアログを開き、いつも一番上から見せる。
+ * 【引数】dialog - 開くダイアログ
  * 【戻り値】なし
  */
-function setupWelcomeDialog(): void {
+function openDialogAtTop(dialog: HTMLDialogElement): void {
+  dialog.showModal();
+  dialog.scrollTop = 0; // 前回スクロールした位置が残っていても、先頭に戻す
+}
+
+/**
+ * 【概要】操作ガイド（使い方の説明）のダイアログを準備する。ヘッダーの「操作ガイド」ボタンで、いつでも開ける。
+ *         「閉じる」ボタン・Esc キー・背景のクリックで閉じる。
+ * 【戻り値】操作ガイドを開く関数（はじめて同意した直後に、一度だけ自動で開くのに使う）
+ */
+function setupGuideDialog(): () => void {
   const dialog = document.querySelector<HTMLDialogElement>('#welcomeDialog');
   const helpButton = document.querySelector<HTMLButtonElement>('#helpButton');
-  if (!dialog || !helpButton) return;
+  const closeButton = document.querySelector<HTMLButtonElement>('#closeGuideButton');
+  if (!dialog || !helpButton || !closeButton) return () => {};
 
-  /**
-   * 【概要】操作ガイドを開き、いつも一番上から見せる。
-   * 【戻り値】なし
-   */
-  const open = (): void => {
-    dialog.showModal();
-    dialog.scrollTop = 0; // 前回スクロールした位置が残っていても、先頭に戻す
-  };
+  const open = (): void => openDialogAtTop(dialog);
   helpButton.addEventListener('click', open);
-  // 閉じたら（「はじめる」ボタン・Esc キーのどちらでも）、見たことを記録する
-  dialog.addEventListener('close', () => {
-    try {
-      localStorage.setItem(WELCOME_SEEN_KEY, '1');
-    } catch {
-      // 保存できなくても、次回もう一度表示されるだけなので、何もしない
-    }
-  });
+  closeButton.addEventListener('click', () => dialog.close());
   // ダイアログの外側（暗くなった背景）をクリックしても閉じる
   // ※ 背景のクリックも target は dialog 自身になるため、クリックした位置がダイアログの枠の外かどうかで判断する
   dialog.addEventListener('click', (event) => {
@@ -355,14 +352,49 @@ function setupWelcomeDialog(): void {
       event.clientY >= rect.top && event.clientY <= rect.bottom;
     if (!inside) dialog.close();
   });
+  return open;
+}
 
-  let seen = false;
+/**
+ * 【概要】はじめて開いたときに、通信量についての同意を求める。
+ *         同意するまでは、地図・地形・建物のデータを一切読み込まない（main で、この Promise を待ってから Viewer を作る）。
+ *         同意しない場合は、PLATEAU の公式サイトへ移動する（ボタンはただのリンク）。
+ *         一度同意したら覚えておき、次からは聞かずに始める。
+ *         localStorage は、プライベートブラウズなどで使えない（例外が出る）ことがあるので、try/catch で囲む（使えない場合は毎回聞く）。
+ * 【戻り値】同意されたら解決する Promise。値は「今回はじめて同意した」なら true、以前に同意済みなら false
+ */
+function askDataConsent(): Promise<boolean> {
+  const dialog = document.querySelector<HTMLDialogElement>('#consentDialog');
+  const agreeButton = document.querySelector<HTMLButtonElement>('#agreeButton');
+  if (!dialog || !agreeButton) return Promise.resolve(false); // 要素がない場合は、ページが動かなくなるのを避けて、そのまま始める
+
+  let consented = false;
   try {
-    seen = localStorage.getItem(WELCOME_SEEN_KEY) === '1';
+    consented = localStorage.getItem(DATA_CONSENT_KEY) === '1';
   } catch {
-    seen = false;
+    consented = false;
   }
-  if (!seen) open();
+  if (consented) return Promise.resolve(false);
+
+  // Esc キーでは閉じさせない（閉じると、同意も拒否もしないまま進めてしまうため）
+  dialog.addEventListener('cancel', (event) => event.preventDefault());
+
+  return new Promise((resolve) => {
+    agreeButton.addEventListener(
+      'click',
+      () => {
+        try {
+          localStorage.setItem(DATA_CONSENT_KEY, '1');
+        } catch {
+          // 保存できなくても、次回もう一度聞かれるだけなので、何もしない
+        }
+        dialog.close();
+        resolve(true);
+      },
+      { once: true },
+    );
+    openDialogAtTop(dialog);
+  });
 }
 
 /**
@@ -572,9 +604,9 @@ function createBathtubStyle(waterLevelM: number): Cesium3DTileStyle {
     // _zmin が欠けている建物は depth が NaN になり、どの比較も false になるので、最後の白になる
     color: {
       conditions: [
-        ['${depth} >= 3.0', "color('#a50f15')"],
-        ['${depth} >= 0.5', "color('#fb6a4a')"],
-        ['${depth} > 0.0', "color('#fcae91')"],
+        ['${depth} >= 3.0', "color('#ff0000')"],
+        ['${depth} >= 0.5', "color('#ff8c1a')"],
+        ['${depth} > 0.0', "color('#ffd84d')"],
         ['true', "color('white')"],
       ],
     },
@@ -627,6 +659,8 @@ function startFloodAnalysis(
 
   // バスタブモデルの水面（3D の半透明の面）。ジオイド高は、読み込んだ建物から推定する
   const waterSurface = new WaterSurface(viewer, analyzer);
+  // 建物をクリックしたときは、水面を一時的に隠して調べる（水に沈んだ建物も選べるようにする）
+  buildingCard.setPickWrapper((action) => waterSurface.withHidden(action));
 
   // 前回作った公式シナリオの選択肢（属性名を改行でつないだもの）。変化がなければ作り直さない
   let scenarioKey = '';
@@ -798,6 +832,8 @@ function startFloodAnalysis(
   modeSelect.addEventListener('change', update);
 
   let timerId: number | undefined;
+  // 新しく読み込まれた地域の建物にも、浸水の色を鮮やかに見せる描き方を設定する（すぐに反映したいので、待たずに行う）
+  registry.addChangeListener(() => applyBuildingShader(registry.tilesets));
   registry.addChangeListener(() => {
     window.clearTimeout(timerId);
     timerId = window.setTimeout(update, 500);
@@ -833,6 +869,12 @@ function setupTooltip(button: HTMLButtonElement): void {
  * 【戻り値】Promise<void>
  */
 async function main(): Promise<void> {
+  // 通信量についての同意を得るまでは、地図・地形・建物を読み込まない（Viewer を作った時点で地図の読み込みが始まるため、その前に待つ）
+  setupPanelToggle();
+  const openGuide = setupGuideDialog();
+  const firstTime = await askDataConsent();
+  if (firstTime) openGuide(); // はじめて同意した直後だけ、続けて操作ガイドを出す（地図の読み込みは裏で始まる）
+
   configureCesiumBaseUrl();
   const viewer = createViewer('cesiumContainer');
   setInitialView(viewer);
@@ -845,8 +887,6 @@ async function main(): Promise<void> {
   // 建物の一覧は、地域を切り替えても同じものを使い続ける（タイルセットの追加・削除だけを知らせる）
   const registry = new BuildingRegistry();
   setupLoadProgress(registry);
-  setupPanelToggle();
-  setupWelcomeDialog();
   const modeNoteInfo = document.querySelector<HTMLButtonElement>('#modeNoteInfo');
   if (modeNoteInfo) setupTooltip(modeNoteInfo);
 

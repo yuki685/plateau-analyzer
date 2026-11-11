@@ -105,9 +105,9 @@
             <!-- 浸水した建物の割合を表す棒（幅は main.ts が設定する） -->
             <div class="ratio-bar" aria-hidden="true"><span id="floodRatioBar"></span></div>
             <ul class="flood-legend">
-              <li><span style="background: #fcae91"></span>0.5 m 未満</li>
-              <li><span style="background: #fb6a4a"></span>0.5〜3 m</li>
-              <li><span style="background: #a50f15"></span>3 m 以上</li>
+              <li><span style="background: #ffd84d"></span>0.5 m 未満</li>
+              <li><span style="background: #ff8c1a"></span>0.5〜3 m</li>
+              <li><span style="background: #ff0000"></span>3 m 以上</li>
             </ul>
             <!-- 解析モードの説明：短い説明を常に表示し、詳しい説明は ⓘ のツールチップで表示する -->
             <div class="mode-note">
@@ -183,20 +183,40 @@
         </li>
         <li>
           <strong>結果を見る</strong>
-          <span>建物は浸水の深さで 3 段階の赤に色分けされ、浸水した棟数が表示されます。公式の想定浸水深にも切り替えられます。</span>
+          <span>建物は浸水の深さに応じて、浅い順に黄・オレンジ・赤の 3 段階で色分けされ、浸水した棟数が表示されます。公式の想定浸水深にも切り替えられます。</span>
         </li>
         <li>
-          <strong>建物を調べる</strong>
-          <span>建物をクリック（スマホはタップ）すると、用途・高さ・階数などの情報と、今の水位でのその建物の浸水深が表示されます。</span>
+          <strong>建物のデータを見てみる</strong>
+          <span>建物をクリック（スマホはタップ）すると、用途・高さ・階数など、PLATEAU の 3D 都市モデルに収められた建物の情報を見ることができます。今の水位でのその建物の浸水深も表示されます。</span>
         </li>
       </ol>
       <p class="welcome-note">
         ※ バスタブモデルは「水位より低い場所はすべて浸水する」と考える単純なモデルです。堤防や水の流れは考えないため、実際の浸水の範囲とは異なります。
       </p>
-      <form method="dialog">
-        <!-- method="dialog" のフォームのボタンを押すと、JavaScript なしでダイアログが閉じる -->
-        <button class="primary-button">閉じる</button>
-      </form>
+      <div class="welcome-actions">
+        <button id="closeGuideButton" type="button" class="primary-button">閉じる</button>
+      </div>
+    </dialog>
+
+    <!-- 通信量についての同意（はじめて開いたときだけ、操作ガイドより先に出す）。同意するまで、地図・地形・建物は読み込まない -->
+    <dialog id="consentDialog" class="welcome consent" aria-labelledby="consentTitle">
+      <div class="welcome-head">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h2 id="consentTitle" tabindex="-1" autofocus>通信量にご注意ください</h2>
+          <p>PLATEAU Analyzer</p>
+        </div>
+      </div>
+      <div class="welcome-warning" role="note">
+        <span>3D の建物・地形・地図のデータを読み込むため、通信量が多くなります（地図を動かすたびに、数十 MB 以上になることがあります）。</span>
+        <b>通信量に上限のある回線（スマホのデータ通信、モバイル Wi-Fi、テザリングなど）でのご利用はおすすめしません。</b>
+      </div>
+      <p class="welcome-note">通信量が多くなることをご了承いただける場合は、「了承して読み込みを始める」を押してください。押すまで、データは読み込みません。</p>
+      <div class="welcome-actions">
+        <!-- 押し間違いを防ぐため、2 つのボタンは縦に並べ、間を空ける -->
+        <button id="agreeButton" type="button" class="primary-button">了承して読み込みを始める</button>
+        <a id="declineButton" class="secondary-button" href="https://www.mlit.go.jp/plateau/">利用しない（PLATEAU 公式サイトへ）</a>
+      </div>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
